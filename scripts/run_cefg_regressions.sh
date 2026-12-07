@@ -3,7 +3,7 @@
 # in tests/cefg_conditions (checks of the conditions), and compare the
 # analysed histories and verdicts with tests/cefg_regressions/expected.txt.
 # Usage (from the repo root): scripts/run_cefg_regressions.sh [path/to/checkmate] [--update]
-# sign-2 and mixed-2 need cvc5 (on the PATH or in CHECKMATE_CVC5); --update rewrites the expected results.
+# sign-2 needs cvc5 (on the PATH or in CHECKMATE_CVC5); --update rewrites the expected results.
 
 CHECKMATE=$(realpath "${1:-build/checkmate}")
 export LC_ALL=C  # glob order of the games, as in expected.txt
