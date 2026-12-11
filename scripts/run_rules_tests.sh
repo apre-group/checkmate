@@ -7,7 +7,10 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 fail=0
 
-verdicts() { "$CHECKMATE" "$1" | grep -E '^(Checking|YES|NO)'; }
+verdicts() {
+  "$CHECKMATE" "$1" |
+    grep -E '^(Honest history|Without an honest history|Honest utility|  [a-z ]+: (YES|NO|UNKNOWN)|    could not decide)'
+}
 
 for rules in examples/readable/*.rules; do
   name=$(basename "$rules" .rules)
