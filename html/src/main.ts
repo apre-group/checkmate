@@ -329,10 +329,11 @@ function parseArgs(str: string) {
 $<HTMLButtonElement>('run').addEventListener('click', () => {
     if (!game || $('parse-error').textContent) { $('status').textContent = 'Fix the game first.'; return; }
     const props = [...document.querySelectorAll<HTMLInputElement>('.prop:checked')].map(c => c.value);
-    const args = (props.length === 4 ? [] : props)
+    // colour by default; checkmate reads its options in order, so a --color among the extra options wins
+    const args = ['--color=always']
+        .concat(props.length === 4 ? [] : props)
         .concat([...document.querySelectorAll<HTMLInputElement>('.opt:checked')].map(c => c.value))
-        .concat(parseArgs($<HTMLInputElement>('extra').value))
-        .concat(['--color=always']);
+        .concat(parseArgs($<HTMLInputElement>('extra').value));
     $('output').textContent = '';
     $('status').textContent = 'Running…';
     $<HTMLButtonElement>('run').disabled = true;

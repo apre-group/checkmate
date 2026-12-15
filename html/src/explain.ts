@@ -14,7 +14,7 @@ export interface Item {
 
 const MEANING: Record<string, string> = {
     weak_immunity: 'A player who plays honestly never ends up with a negative payoff, whatever the other players do.',
-    weaker_immunity: 'As weak immunity, except that infinitesimals do not count: a payoff only has to be non-negative apart from them.',
+    weaker_immunity: "As weak immunity, except that negative infinitesimals in the honest player's payoff are tolerated: a payoff only has to be non-negative apart from them.",
     collusion_resilience: 'No group of players (short of all of them) gets more in total by deviating from the honest history together.',
     practicality: 'Playing honestly is what rational players do: at every point, the honest action is a best choice, given that ' +
         'everyone plays rationally from then on (the honest history is a subgame perfect equilibrium).',

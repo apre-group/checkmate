@@ -83,7 +83,7 @@ Newcomer
     honest fight -> Newcomer: -war_cost, Incumbent: -war_cost  # a price war
 ```
 
-The header lines are `players:`, `constants:` and `infinitesimals:` (comma-separated names, possibly over several lines), and then one line per constraint or history:
+The header lines are `players:`, `constants:` and `infinitesimals:`, each with one or more comma-separated names (`players: A, B`); a header can also be repeated over several lines, so `players: A` followed by `players: B` declares the same two players. Then follows one line per constraint or history:
 `initial:` for an initial constraint, `weak_immunity:`, `weaker_immunity:`, `collusion_resilience:` or `practicality:` for a property constraint, `honest:` for an honest history (actions separated by spaces), and `honest_utility:` for an honest utility (`PLAYER: utility, ...`).
 The tree starts at the first line that is not a header: the player at the root, and then one line per branch, indented below its node: `action -> PLAYER` for an internal node (whose branches follow, indented further), `action -> PLAYER: utility, ...` for a leaf, or `action -> subtree {...}` for a subtree result in JSON.
 The `actions` list is not needed; it is derived from the tree. `#` starts a comment.
@@ -94,6 +94,7 @@ Every node that such a path reaches needs a marked action, and a game gives its 
 `checkmate-convert` marks them whenever that gives the same histories in the same order.
 
 A comment at the end of a branch describes its action, and one at the end of a `players:`, `constants:` or `infinitesimals:` line with a single name describes that name.
+On a line with several names, such as `players: A, B  # ...`, the comment is an ordinary comment and describes nothing, so to describe each name, declare it on its own line, as in the example above.
 CheckMate ignores descriptions, but keeps them when converting to JSON (as `description` in the branch and `descriptions` in the game), and the web page shows them.
 
 [Conditional games](#conditional-games-cefgs) have a compact form as well:
@@ -128,6 +129,7 @@ CheckMate treats a file as JSON if it starts with `{`, and as the compact format
 
 Instead of writing the tree, a game can be described by its rules: who may make which move when, how it changes the state of the game and the payoffs, and who moves next.
 `scripts/rules.mjs GAME.rules [OUTPUT]` plays out every possible way the game can go and writes the tree in the compact format; the web page does this as you type.
+Rules describe games without condition nodes only: they cannot declare unknown constants or infinitesimals, and every `if` is decided from the state while the tree is built, so the tree has no condition nodes. For a [conditional game](#conditional-games-cefgs), write its tree in the compact format or in JSON.
 Here is the centipede game of `examples/readable/centipede.rules`, which gives a tree of 7 leaves:
 
 ```
