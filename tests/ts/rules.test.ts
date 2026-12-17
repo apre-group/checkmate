@@ -146,6 +146,130 @@ honest move stop by A
     honest stop -> A: 0, B: 0, C: 0`);
 });
 
+test('next ... or end: the game ends where the next player has no possible move', () => {
+    assert.equal(tree(`players: A, B
+state: n = 0
+honest move add by A, B
+  if n < 2
+  set n = n + 1
+  pay me: 1
+  next other or end
+move stop by B
+  if n = 1
+  end
+`), `A
+  honest add -> B
+    honest add -> A: 1, B: 1
+    stop -> A: 1, B: 0`);
+    // without "or end", A has no possible move at the end
+    fails(`players: A, B
+state: n = 0
+honest move add by A, B
+  if n < 2
+  set n = n + 1
+  next other
+`, 3, /A moves next \(after add add\), but none of their moves is possible/);
+});
+
+test('next ... or end: the next player can be any expression', () => {
+    assert.equal(tree(`players: A, B
+state: done = no
+honest move go by A
+  set done = yes
+  next (B) or end
+honest move stop by B
+  if not done
+  end
+`), `A
+  honest go -> A: 0, B: 0`);
+});
+
+test('next try ... catch ...: the first of the players with a possible move moves next', () => {
+    assert.equal(tree(`players: A, B, C
+state: n = 0
+honest move go by A, B, C
+  if n < 2
+  set n = n + 1
+  next try B catch C
+honest move stop by C
+  end
+honest move done by B
+  if n = 2
+  end
+`), `A
+  honest go -> B
+    honest go -> B
+      honest done -> A: 0, B: 0, C: 0`);
+    // B has no possible move at first, so C moves; then B can, and does
+    assert.equal(tree(`players: A, B, C
+state: n = 0
+honest move go by A
+  set n = n + 1
+  next try B catch C
+honest move stop by C
+  next try B catch A
+honest move done by B
+  if n = 2
+  end
+`).split('\n')[1], '  honest go -> C');
+});
+
+test('next try ... catch try ... catch ... or end', () => {
+    assert.equal(tree(`players: A, B, C
+state: k = 0
+honest move go by A, B, C
+  if k < 1
+  set k = k + 1
+  next try B catch try C catch A or end
+`), `A
+  honest go -> A: 0, B: 0, C: 0`);
+    assert.equal(tree(`players: A, B, C
+state: k = 0
+honest move go by A
+  set k = k + 1
+  next try B catch try C catch me or end
+honest move stop by C
+  end
+`), `A
+  honest go -> C
+    honest stop -> A: 0, B: 0, C: 0`);
+    // without or end, the last player without a possible move is an error
+    fails(`players: A, B
+state: k = 0
+honest move go by A
+  if k = 0
+  set k = 1
+  next try B catch A
+`, 3, /A moves next \(after go\), but none of their moves is possible/);
+});
+
+test('set if ... then ... else, from the player who moves and the state', () => {
+    assert.equal(tree(`players: A, B
+state: n = 0, leader = A, phase = open
+honest move go by A, B
+  if n < 3
+  set if me = A then leader = me, n = n + 2 else if leader = A then leader = B, n = n + 1 else leader = A, n = n + 1
+  set if n >= 2 then phase = closed
+  next other or end
+honest move stop by A, B
+  if phase = closed and leader = B
+  end
+`), `A
+  honest go -> B
+    honest go -> A
+      honest stop -> A: 0, B: 0`);
+});
+
+test('set if ... then ... else computes only the branch it takes', () => {
+    assert.equal(tree(`players: A
+state: n = 0, m = 1
+honest move go by A
+  set if n = 0 then m = m else m = m / n
+  end
+`), `A
+  honest go -> A: 0`);
+});
+
 test('descriptions follow the moves', () => {
     assert.equal(tree(`players: A, B
 honest move go by A  # goes on
@@ -193,6 +317,22 @@ test('errors in the rules', () => {
     fails('players: A\nhonest move go by A\n  end now\n', 3, /end takes nothing/);
     fails('players: A\nhonest move go by A\n  end\n  next A\n', 4, /already says what comes next/);
     fails('players: A\nhonest move go by A\n  jump\n', 3, /expected if, set, pay, next or end/);
+    fails('players: A\nhonest move go by A\n  next or end\n', 3, /expected a value/);
+    fails('players: A\nhonest move go by A\n  next A or end now\n', 3, /expected the end/);
+    fails('players: A\nstate: n = 0\nhonest move go by A\n  set if n = 0 n = 1\n  end\n', 4, /expected set if CONDITION then/);
+    fails('players: A\nhonest move go by A\n  next try A\n', 3, /expected next try PLAYER catch PLAYER/);
+    fails('players: A\nhonest move go by A\n  next try A catch\n', 3, /expected a value/);
+    fails('players: A\nhonest move go by A\n  next A catch A\n', 3, /expected the end/);
+    fails('players: A\nhonest move go by A\n  next try X catch A\n', 3, /unknown name X/);
+    fails('players: A\nstate: try = 0\nhonest move go by A\n  end\n', 2, /cannot be called try/);
+    fails('players: A\nstate: n = 0\nhonest move go by A\n  set if n = 0 then\n  end\n', 4, /expected set NAME = value, got ""/);
+    fails('players: A\nstate: n = 0\nhonest move go by A\n  set if n = 0 then n = 1 else\n  end\n', 4, /expected set NAME = value, got ""/);
+    fails('players: A\nstate: n = 0\nhonest move go by A\n  set if yes then if yes then n = 1\n  end\n', 4, /an if right after then/);
+    fails('players: A\nstate: n = 0\nhonest move go by A\n  set n = if yes then 1 else 2\n  end\n', 4, /expected a value/);
+    fails('players: A\nstate: n = 0\nhonest move go by A\n  set if yes then m = 1\n  end\n', 4, /m is not in the state/);
+    fails('players: A\nstate: n = 0\nhonest move go by A\n  set if x > 0 then n = 1\n  end\n', 4, /unknown name x/);
+    fails('players: A\nstate: p = open\nhonest move go by A\n  set if p = open then p = shut else p = open\n  if p = closed\n  end\n', 5, /unknown name closed/);
+    fails('players: A\nstate: if = 0\nhonest move go by A\n  end\n', 2, /cannot be called if/);
     fails('players: A\nhonest move go by A\n  set x\n', 3, /expected set NAME = value/);
     fails('players: A\nhonest move go by A\n  pay A 1\n  end\n', 3, /expected pay PLAYER: amount/);
     fails('players: A\nhonest move go by A\n  if (yes\n  end\n', 3, /expected "\)"/);
@@ -206,7 +346,9 @@ test('errors while playing the game out', () => {
     fails('players: A\nstate: n = 1\nhonest move go by A\n  if n = yes\n  end\n', 4, /cannot compare 1 with true/);
     fails('players: A\nstate: n = 1\nhonest move go by A\n  if n + yes > 0\n  end\n', 4, /true is not a number/);
     fails('players: A\nstate: n = 0\nhonest move go by A\n  set n = 1 / n\n  end\n', 4, /division by zero/);
+    fails('players: A\nstate: n = 0\nhonest move go by A\n  set if n then n = 1\n  end\n', 4, /the condition is 0, not yes or no \(at the start\)/);
     fails('players: A\nstate: n = 0, p = q\nhonest move go by A\n  next p\n', 4, /q is not a player/);
+    fails('players: A\nstate: n = 0, p = q\nhonest move go by A\n  if n = 0\n  set n = 1\n  next try A catch p\n', 6, /q is not a player \(at the start\)/);
     fails('players: A\nstate: b = yes\nhonest move go by A\n  pay A: b\n  end\n', 4, /b is true, not a number/);
     fails('players: A\nconstants: c\nhonest move go by A\n  pay A: 1 / c\n  end\n', 4, /divided by a number/);
     fails('players: A\nconstants: c\nhonest move go by A\n  pay A: c / 3\n  end\n', 3, /1\/3/);

@@ -123,10 +123,13 @@ def amount(e, env, point):
 class Move:
     def __init__(self, name, players, honest, description):
         self.name, self.players, self.honest, self.description = name, players, honest, description
-        self.conditions, self.sets, self.pays, self.end = [], [], [], False
-        self.next: tuple | None = None
-        # the lines of the move, its conditions, its set line, and its next line
-        self.line, self.condition_lines, self.set_line, self.next_line = 0, [], 0, 0
+        self.conditions, self.sets, self.pays, self.end, self.or_end = [], [], [], False, False
+        # the players after next: one, or several for next try ... catch ...
+        self.next: list = []
+        # set lines: ("assign", [(name, e), ...]) or ("if", condition, [(name, e), ...], else), where else is None or
+        # a set line again
+        # the lines of the move, its conditions, its set lines, and its next line
+        self.line, self.condition_lines, self.set_lines, self.next_line = 0, [], [], 0
 
 
 def gen_rules(rng):
@@ -175,6 +178,18 @@ def gen_rules(rng):
             return ("not", bool_expr(d - 1, in_move))
         return ("bin", kind, bool_expr(d - 1, in_move), bool_expr(d - 1, in_move))
 
+    pool = bools + ints + (["ph"] if phases else [])
+
+    def assignment(v):
+        return (v, ("id", rng.choice(phases)) if v == "ph" else bool_expr(1, True) if v in bools else num_expr(1))
+
+    # set if ... then ... [else ...], where else can be followed by an if again
+    def if_line(d):
+        r = rng.random()
+        rest = None if r < 0.35 else if_line(d - 1) if d > 0 and r < 0.6 else \
+            ("assign", [assignment(v) for v in rng.sample(pool, rng.randint(1, len(pool)))])
+        return ("if", bool_expr(1, True), [assignment(v) for v in rng.sample(pool, rng.randint(1, len(pool)))], rest)
+
     def pay_expr(d):
         if d <= 0 or rng.random() < 0.35:
             r = rng.random()
@@ -206,26 +221,41 @@ def gen_rules(rng):
             m.conditions.append(("bin", "<", ("id", "t"), ("num", Fraction(limit))) if not m.end or rng.random() < 0.3
                                 else ("bin", ">=", ("id", "t"), ("num", Fraction(rng.randint(0, limit)))))
         targets = rng.sample(bools + ints + (["ph"] if phases else []), rng.randint(0, len(bools) + len(ints) + bool(phases)))
-        for v in targets:
-            m.sets.append((v, ("id", rng.choice(phases)) if v == "ph" else
-                              bool_expr(1, True) if v in bools else num_expr(1)))
+        assignments = [assignment(v) for v in targets]
         if clock and not m.end:
-            m.sets.append(("t", ("bin", "+", ("id", "t"), ("num", Fraction(1)))))
+            assignments.append(("t", ("bin", "+", ("id", "t"), ("num", Fraction(1)))))
+        rng.shuffle(assignments)
+        if assignments:
+            m.sets.append(("assign", assignments))
+        if pool:
+            for _ in range(rng.choice([0, 1, 1, 2])):
+                m.sets.append(if_line(2))
         rng.shuffle(m.sets)
         for _ in range(rng.choice([0, 1, 1, 2, 3])):
             m.pays.append((rng.choice(players + ["me"] + (["other"] if two else [])), pay_expr(rng.randint(0, 3))))
         if not m.end:
-            m.next = ("id", rng.choice(players + ["me"] + (["other"] if two else [])))
+            m.next = [("id", rng.choice(players + ["me"] + (["other"] if two else [])))
+                      for _ in range(rng.choice([1, 1, 1, 2, 2, 3]))]
+            m.or_end = rng.random() < 0.5
         moves.append(m)
     # usually a way to end the game for every player, so that most games end
     if rng.random() < 0.85:
         m = Move("quit", list(players), rng.random() < 0.6, "")
         m.end = True
+        # sometimes only before the clock runs out, so that players can be left without a move (see next ... or end)
+        if clock and rng.random() < 0.6:
+            m.conditions.append(("bin", "<", ("id", "t"), ("num", Fraction(limit))))
         moves.append(m)
     rng.shuffle(moves)
     # the compiler takes a name compared with that is never assigned for a misspelling, so compare with assigned ones
     if phases:
-        assigned = {state["ph"][1]} | {e[1] for m in moves for v, e in m.sets if v == "ph"}
+        def phases_set(line):
+            if line is None:
+                return set()
+            if line[0] == "assign":
+                return {e[1] for v, e in line[1] if v == "ph"}
+            return {e[1] for v, e in line[2] if v == "ph"} | phases_set(line[3])
+        assigned = {state["ph"][1]} | {p for m in moves for line in m.sets for p in phases_set(line)}
 
         def known(e):
             if e[0] == "bin" and e[2] == ("id", "ph") and e[3][1] not in assigned:
@@ -233,11 +263,26 @@ def gen_rules(rng):
             if e[0] == "bin":
                 return ("bin", e[1], known(e[2]), known(e[3]))
             return (e[0], known(e[1])) if e[0] in ("neg", "not") else e
+
+        def known_line(line):
+            if line is None:
+                return None
+            if line[0] == "assign":
+                return ("assign", [(v, known(e)) for v, e in line[1]])
+            return ("if", known(line[1]), [(v, known(e)) for v, e in line[2]], known_line(line[3]))
         for m in moves:
             m.conditions = [known(c) for c in m.conditions]
-            m.sets = [(v, known(e)) for v, e in m.sets]
+            m.sets = [known_line(line) for line in m.sets]
     return {"players": players, "constants": constants, "infinitesimals": infinitesimals, "state": state,
             "start": rng.choice(players), "moves": moves, "initial": [c + " > 0" for c in constants if rng.random() < 0.5]}
+
+
+def show_set(line, rng):
+    assignments = lambda pairs: ", ".join("%s = %s" % (v, show(e, rng)) for v, e in pairs)
+    if line[0] == "assign":
+        return assignments(line[1])
+    return "if %s then %s%s" % (show(line[1], rng), assignments(line[2]),
+                                " else " + show_set(line[3], rng) if line[3] else "")
 
 
 def write_rules(r, rng):
@@ -263,12 +308,14 @@ def write_rules(r, rng):
         for c in m.conditions:
             lines.append("  if " + show(c, rng))
             m.condition_lines.append(len(lines))
-        if m.sets:
-            lines.append("  set " + ", ".join("%s = %s" % (v, show(e, rng)) for v, e in m.sets))
-            m.set_line = len(lines)
+        m.set_lines = []
+        for line in m.sets:
+            lines.append("  set " + show_set(line, rng))
+            m.set_lines.append(len(lines))
         for who, e in m.pays:
             lines.append("  pay %s: %s" % (who, show(e, rng)))
-        lines.append("  end" if m.end else "  next " + show(m.next, rng))
+        lines.append("  end" if m.end else "  next " + "".join("try %s catch " % show(e, rng) for e in m.next[:-1]) +
+                     show(m.next[-1], rng) + (" or end" if m.or_end else ""))
         m.next_line = len(lines)
     return "\n".join(lines) + "\n"
 
@@ -290,12 +337,16 @@ def play_out(r, point):
             env["other"] = [p for p in players if p != turn][0]
         return env
 
+    def possible_at(turn, state):
+        env = env_of(state, turn)
+        return [m for m in r["moves"] if turn in m.players and
+                all(value(c, env, line) for c, line in zip(m.conditions, m.condition_lines))]
+
     def play(turn, state, payoffs, history, line, honest):
+        possible = possible_at(turn, state)
         if len(history) >= MAX_DEPTH:
             raise Expected("does not end within", line)
         env = env_of(state, turn)
-        possible = [m for m in r["moves"] if turn in m.players and
-                    all(value(c, env, line) for c, line in zip(m.conditions, m.condition_lines))]
         if not possible:
             raise Expected("none of their moves is possible", line)
         seen = set()
@@ -308,8 +359,17 @@ def play_out(r, point):
         children = []
         for m in possible:
             new_state = dict(state)
-            for v, e in m.sets:
-                new_state[v] = value(e, env, m.set_line)
+
+            def update(line, number):
+                if line[0] == "assign":
+                    for v, e in line[1]:
+                        new_state[v] = value(e, env, number)
+                elif value(line[1], env, number):
+                    update(("assign", line[2]), number)
+                elif line[3]:
+                    update(line[3], number)
+            for line, number in zip(m.sets, m.set_lines):
+                update(line, number)
             new_payoffs = list(payoffs)
             for who, e in m.pays:
                 i = players.index(env[who] if who in ("me", "other") else who)
@@ -318,7 +378,14 @@ def play_out(r, point):
             if m.description:
                 child["description"] = m.description
             on_honest = honest and m.honest
-            if m.end:
+            # next try ... catch ...: the first player with a possible move, or else the last one
+            nxt = None
+            for e in [] if m.end else m.next:
+                nxt = value(e, env_of(new_state, turn), m.next_line)
+                if possible_at(nxt, new_state):
+                    break
+            # next ... or end: the game ends if the next player has no possible move
+            if m.end or (m.or_end and not possible_at(nxt, new_state)):
                 leaves[0] += 1
                 if leaves[0] > MAX_COMPARED:
                     raise TooBig()
@@ -326,7 +393,6 @@ def play_out(r, point):
                 if on_honest:
                     honest_histories.append(history + [m.name])
             else:
-                nxt = value(m.next, env_of(new_state, turn), m.next_line)
                 child["child"] = play(nxt, new_state, new_payoffs, history + [m.name], m.line, on_honest)
             children.append(child)
         return {"player": turn, "children": children}

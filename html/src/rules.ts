@@ -29,7 +29,7 @@ type Expr =
     | { k: 'neg' | 'not', e: Expr }
     | { k: 'bin', op: string, l: Expr, r: Expr };
 
-const KEYWORDS = new Set(['yes', 'no', 'true', 'false', 'me', 'other', 'and', 'or', 'not']);
+const KEYWORDS = new Set(['yes', 'no', 'true', 'false', 'me', 'other', 'and', 'or', 'not', 'if', 'then', 'else', 'try', 'catch']);
 
 function parseExpr(text: string, line: number): Expr {
     const tokens: string[] = [];
@@ -66,7 +66,7 @@ function parseExpr(text: string, line: number): Expr {
         }
         if (t === '-') return { k: 'neg', e: primary() };
         if (/^\d/.test(t)) return { k: 'num', v: Rational.parse(t) };
-        if (/^[A-Za-z_]/.test(t) && !['and', 'or', 'not'].includes(t)) return { k: 'id', name: t };
+        if (/^[A-Za-z_]/.test(t) && !['and', 'or', 'not', 'if', 'then', 'else', 'try', 'catch'].includes(t)) return { k: 'id', name: t };
         i--;
         return fail('a value');
     };
@@ -95,6 +95,20 @@ function names(e: Expr, out: string[] = []): string[] {
 
 interface Clause<T> { value: T; line: number }
 
+// what a set line does: NAME = value, ..., or if CONDITION then NAME = value, ... [else ...], where else is followed by
+// assignments or another if
+type Update =
+    | { k: 'set', name: string, e: Expr, line: number }
+    | { k: 'if', cond: Expr, yes: Update[], no: Update[], line: number };
+
+// the updates and their conditions, all of them, in nested ifs too
+function* allUpdates(us: Update[]): Generator<Update> {
+    for (const u of us) {
+        yield u;
+        if (u.k === 'if') { yield* allUpdates(u.yes); yield* allUpdates(u.no); }
+    }
+}
+
 interface Move {
     name: string;
     players: string[];
@@ -102,9 +116,12 @@ interface Move {
     description: string;
     line: number;
     conditions: Clause<Expr>[];
-    sets: Clause<{ name: string, e: Expr }>[];
+    sets: Update[];
     pays: Clause<{ who: string, e: Expr }>[];
-    next?: Clause<Expr>;
+    // next PLAYER, or next try PLAYER catch PLAYER (catch can be followed by try again): the players who may move next,
+    // the first one with a possible move moving
+    next?: Clause<Expr[]>;
+    orEnd?: boolean;  // next ... or end: the game ends if none of them has a possible move
     end?: number;
 }
 
@@ -181,11 +198,7 @@ function parseClause(move: Move, body: string, line: number) {
     if (word === 'if') {
         move.conditions.push({ value: parseExpr(rest, line), line });
     } else if (word === 'set') {
-        for (const part of splitTop(rest)) {
-            const a = part.match(/^([A-Za-z_]\w*)\s*=\s*(.+)$/);
-            if (!a) throw new RulesError(line, `expected set NAME = value, got "${part}"`);
-            move.sets.push({ value: { name: a[1], e: parseExpr(a[2], line) }, line });
-        }
+        move.sets.push(...parseUpdates(rest, line));
     } else if (word === 'pay') {
         for (const part of splitTop(rest)) {
             const a = part.match(/^([A-Za-z_]\w*)\s*:\s*(.+)$/);
@@ -194,7 +207,10 @@ function parseClause(move: Move, body: string, line: number) {
         }
     } else if (word === 'next') {
         if (move.next || move.end) throw new RulesError(line, `move ${move.name} already says what comes next`);
-        move.next = { value: parseExpr(rest, line), line };
+        // (or is also the boolean operator, so take a trailing "or end" off first)
+        const orEnd = rest.match(/^(.*?)\s+or\s+end$/);
+        if (orEnd) move.orEnd = true;
+        move.next = { value: parseNext(orEnd ? orEnd[1] : rest, line), line };
     } else if (word === 'end') {
         if (move.next || move.end) throw new RulesError(line, `move ${move.name} already says what comes next`);
         if (rest) throw new RulesError(line, 'end takes nothing after it');
@@ -202,6 +218,35 @@ function parseClause(move: Move, body: string, line: number) {
     } else {
         throw new RulesError(line, `expected if, set, pay, next or end, got "${word}"`);
     }
+}
+
+function parseNext(text: string, line: number): Expr[] {
+    text = text.trim();
+    if (!/^try\b/.test(text)) return [parseExpr(text, line)];
+    const m = text.match(/^try\b(.*?)\bcatch\b(.*)$/);
+    if (!m) throw new RulesError(line, `expected next try PLAYER catch PLAYER, got "${text}"`);
+    return [parseExpr(m[1], line), ...parseNext(m[2], line)];
+}
+
+function parseUpdates(text: string, line: number): Update[] {
+    text = text.trim();
+    if (/^if\b/.test(text)) {
+        const m = text.match(/^if\b(.*?)\bthen\b(.*?)(?:\belse\b(.*))?$/);
+        if (!m) throw new RulesError(line, `expected set if CONDITION then NAME = value, ... [else ...], got "${text}"`);
+        if (/^\s*if\b/.test(m[2]))
+            throw new RulesError(line, 'an if right after then is not allowed: join the conditions with and, or use else if');
+        return [{ k: 'if', cond: parseExpr(m[1], line), yes: parseAssignments(m[2], line),
+                  no: m[3] === undefined ? [] : parseUpdates(m[3], line), line }];
+    }
+    return parseAssignments(text, line);
+}
+
+function parseAssignments(text: string, line: number): Update[] {
+    return splitTop(text).map(part => {
+        const a = part.match(/^([A-Za-z_]\w*)\s*=\s*(.+)$/);
+        if (!a) throw new RulesError(line, `expected set NAME = value, got "${part}"`);
+        return { k: 'set', name: a[1], e: parseExpr(a[2], line), line };
+    });
 }
 
 // ---- checks ---------------------------------------------------------------------
@@ -220,7 +265,7 @@ function check(rules: Rules) {
     const values = new Set<string>();
     const value = (e: Expr) => { if (e.k === 'id' && !state.has(e.name) && !KEYWORDS.has(e.name)) values.add(e.name); };
     for (const c of state.values()) value(c.value);
-    for (const m of rules.moves) for (const s of m.sets) value(s.value.e);
+    for (const m of rules.moves) for (const u of allUpdates(m.sets)) if (u.k === 'set') value(u.e);
     const known = (name: string, line: number, me: boolean) => {
         if ((name === 'me' || name === 'other') && !me) throw new RulesError(line, `${name} only makes sense in a move`);
         if (name === 'other' && players.length !== 2) throw new RulesError(line, 'other only makes sense with two players');
@@ -233,10 +278,11 @@ function check(rules: Rules) {
         for (const p of m.players)
             if (!players.includes(p)) throw new RulesError(m.line, `${p} is not a player`);
         if (!m.next && !m.end) throw new RulesError(m.line, `move ${m.name} needs "next PLAYER" or "end" below it`);
-        for (const c of [...m.conditions, ...(m.next ? [m.next] : [])]) for (const n of names(c.value)) known(n, c.line, true);
-        for (const s of m.sets) {
-            if (!state.has(s.value.name)) throw new RulesError(s.line, `${s.value.name} is not in the state (add it to a state: line)`);
-            for (const n of names(s.value.e)) known(n, s.line, true);
+        const nexts = m.next ? m.next.value.map(e => ({ value: e, line: m.next!.line })) : [];
+        for (const c of [...m.conditions, ...nexts]) for (const n of names(c.value)) known(n, c.line, true);
+        for (const u of allUpdates(m.sets)) {
+            if (u.k === 'set' && !state.has(u.name)) throw new RulesError(u.line, `${u.name} is not in the state (add it to a state: line)`);
+            for (const n of names(u.k === 'set' ? u.e : u.cond)) known(n, u.line, true);
         }
         for (const p of m.pays) {
             const who = p.value.who;
@@ -344,17 +390,19 @@ export function compileRules(source: string): Compiled {
 
     let leaves = 0;
     const after = (history: string[]) => history.length ? ` (after ${history.join(' ')})` : ' (at the start)';
+    // the moves of the player to move at `pos` that are possible there
+    const possibleAt = (pos: Position, where: string) => rules.moves.filter(m => m.players.includes(pos.turn) &&
+        m.conditions.every(c => {
+            const v = evaluate(c.value, pos, players, c.line, where);
+            if (typeof v !== 'boolean') throw new RulesError(c.line, `the condition is ${show(v)}, not yes or no${where}`);
+            return v;
+        }));
     // the lines below the node at `pos`; `line`: the rules line that led there; `honest`: on an honest history
-    const play = (pos: Position, history: string[], indent: string, line: number, honest: boolean) => {
+    const play = (pos: Position, history: string[], indent: string, line: number, honest: boolean,
+                  possible = possibleAt(pos, after(history))) => {
         if (history.length >= MAX_DEPTH)
             throw new RulesError(line, `the game does not end within ${MAX_DEPTH} moves: ${history.slice(0, 12).join(' ')} ...`);
         const where = after(history);
-        const possible = rules.moves.filter(m => m.players.includes(pos.turn) &&
-            m.conditions.every(c => {
-                const v = evaluate(c.value, pos, players, c.line, where);
-                if (typeof v !== 'boolean') throw new RulesError(c.line, `the condition is ${show(v)}, not yes or no${where}`);
-                return v;
-            }));
         if (!possible.length)
             throw new RulesError(line, `${pos.turn} moves next${where}, but none of their moves is possible`);
         const seen = new Set<string>();
@@ -367,7 +415,16 @@ export function compileRules(source: string): Compiled {
                 `(${possible.map(m => m.name).join(', ')}) is honest`);
         for (const m of possible) {
             const state = new Map(pos.state);
-            for (const s of m.sets) state.set(s.value.name, evaluate(s.value.e, pos, players, s.line, where));
+            // (all from the state before the move)
+            const update = (us: Update[]) => {
+                for (const u of us) {
+                    if (u.k === 'set') { state.set(u.name, evaluate(u.e, pos, players, u.line, where)); continue; }
+                    const c = evaluate(u.cond, pos, players, u.line, where);
+                    if (typeof c !== 'boolean') throw new RulesError(u.line, `the condition is ${show(c)}, not yes or no${where}`);
+                    update(c ? u.yes : u.no);
+                }
+            };
+            update(m.sets);
             const payoffs = pos.payoffs.slice();
             for (const p of m.pays) {
                 const who = p.value.who === 'me' ? pos.turn : p.value.who === 'other' ? players.find(q => q !== pos.turn)! : p.value.who;
@@ -375,7 +432,7 @@ export function compileRules(source: string): Compiled {
                 payoffs[i] = payoffs[i].add(payoff(p.value.e, pos, symbols, p.line, where));
             }
             const mark = honest && m.honest ? 'honest ' : '', description = m.description ? '  # ' + m.description : '';
-            if (m.end) {
+            const leaf = () => {
                 if (++leaves > MAX_LEAVES) throw new RulesError(m.line, `the game has more than ${MAX_LEAVES} ways to end`);
                 let text;
                 try {
@@ -384,13 +441,23 @@ export function compileRules(source: string): Compiled {
                     throw new RulesError(m.line, (err as Error).message + after(history.concat([m.name])));
                 }
                 emit(`${indent}${mark}${m.name} -> ${text}${description}`, m.line);
-                continue;
+            };
+            if (m.end) { leaf(); continue; }
+            // the first player after try with a possible move, or else the last one
+            const nextHistory = history.concat([m.name]);
+            let next = '', nextPos: Position | null = null, nextPossible: Move[] = [];
+            for (const e of m.next!.value) {
+                const v = evaluate(e, { ...pos, state }, players, m.next!.line, where);
+                if (typeof v !== 'string' || !players.includes(v))
+                    throw new RulesError(m.next!.line, `${show(v)} is not a player${where}`);
+                next = v;
+                nextPos = { turn: next, state, payoffs };
+                nextPossible = possibleAt(nextPos, after(nextHistory));
+                if (nextPossible.length) break;
             }
-            const next = evaluate(m.next!.value, { ...pos, state }, players, m.next!.line, where);
-            if (typeof next !== 'string' || !players.includes(next))
-                throw new RulesError(m.next!.line, `${show(next)} is not a player${where}`);
+            if (m.orEnd && !nextPossible.length) { leaf(); continue; }
             emit(`${indent}${mark}${m.name} -> ${next}${description}`, m.line);
-            play({ turn: next, state, payoffs }, history.concat([m.name]), indent + '  ', m.line, honest && m.honest);
+            play(nextPos!, nextHistory, indent + '  ', m.line, honest && m.honest, nextPossible);
         }
     };
     emit(rules.start.value, rules.start.line);

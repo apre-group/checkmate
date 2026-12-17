@@ -25,9 +25,9 @@ state: round = 1
 
 honest move pass by Ann, Bob  # lets the pile grow
   if round < 6 and not done
-  set round = round + 1
+  set if me = Ann then round = round + 1 else round = round
   pay me: coin, Bob: 2 * coin
-  next other
+  next try other catch me or end
 `;
 
 test('the highlighted text is the text, with a newline at the end', () => {
@@ -49,7 +49,7 @@ test('the compact format', () => {
 
 test('rules', () => {
     const html = highlightRules(RULES, 0);
-    for (const word of ['move', 'by', 'if', 'set', 'pay', 'next', 'and', 'not', 'me', 'other'])
+    for (const word of ['move', 'by', 'if', 'set', 'pay', 'next', 'and', 'not', 'me', 'other', 'end', 'then', 'else', 'try', 'catch'])
         assert.ok(classes(html, word).includes('h-key'), word);
     assert.deepEqual(classes(html, 'pass'), ['h-action']);
     assert.ok(classes(html, 'Bob').every(c => c === 'h-player'));

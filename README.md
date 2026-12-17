@@ -160,13 +160,15 @@ The `players:`, `constants:`, `infinitesimals:`, `initial:` and property constra
 Each move starts with `move NAME by PLAYER, ...`, or `honest move ...` for a move of the honest play, and has lines indented below it:
 - `if CONDITION`: the move is possible only when the condition holds (several `if` lines must all hold); conditions use `=`, `!=`, `<`, `<=`, `>`, `>=`, `and`, `or`, `not`, `+`, `-`, `*`, `/` and parentheses,
 - `set NAME = value, ...`: changes the state (all values are computed from the state before the move),
+- `set if CONDITION then NAME = value, ... else NAME = value, ...`: changes the state depending on a condition over the state and the player who moves, such as `set if me = Ann then n = n + 2, done = yes else n = n + 1`; the `else` part can be left out, or be another `if` (`else if CONDITION then ...`), and only the values of the branch taken are computed,
 - `pay PLAYER: amount, ...`: adds the amount, an expression over constants, infinitesimals and numbers in the state (before the move), to the player's payoff,
-- `next PLAYER` (any expression that gives a player) or `end`.
+- `next PLAYER` (any expression that gives a player), `next PLAYER or end`, or `end`: after `next PLAYER or end`, the game ends if none of the moves of that player is possible (computed from the state after the move), and goes on with them otherwise.
+  Instead of a player, `next` can name several in turn, `try PLAYER catch PLAYER` (where `catch` can be followed by `try` again, as in `next try Bob catch try Carol catch Ann`): the first of them who has a possible move moves next; if none has, it is the last one (or the end, with `or end`).
 
 In a move by several players, `me` is the player who moves, and in a game of two players, `other` is the other one.
 The tree has a node wherever a player moves: its branches are the moves of that player that are possible, in the order of the rules, and the payoff at a leaf is the sum of everything paid on the way, simplified.
 The honest histories are the plays along honest moves from the start; where several honest moves are possible, each gives an honest history.
-It is an error if a player who moves has no possible move, if two possible moves have the same name, if the honest play reaches a player without a possible honest move, if a number in the state gets larger than 2^64, or if the game does not end within 100 moves; errors name the line of the rules.
+It is an error if a player who moves has no possible move (unless the move before says `or end`, or `try` names a player who has one), if two possible moves have the same name, if the honest play reaches a player without a possible honest move, if a number in the state gets larger than 2^64, or if the game does not end within 100 moves; errors name the line of the rules.
 A comment after a move describes it, as a comment after a branch does in the compact format.
 
 ### Validation

@@ -75,7 +75,7 @@ export function highlightRules(text: string, errorLine: number): string {
     const span = (cls: string, s: string) => s ? `<span class="${cls}">${esc(s)}</span>` : '';
     const players = new Set<string>();
     for (const m of text.matchAll(/^players\s*:([^#\n]*)/gm)) m[1].split(',').forEach(p => players.add(p.trim()));
-    const WORDS = new Set(['and', 'or', 'not', 'me', 'other', 'yes', 'no', 'true', 'false']);
+    const WORDS = new Set(['and', 'or', 'not', 'me', 'other', 'yes', 'no', 'true', 'false', 'if', 'then', 'else', 'try', 'catch']);
     const expression = (s: string) => s.split(/(\d+(?:\.\d+)?|[A-Za-z_]\w*)/).map((p, i) =>
         i % 2 === 0 ? esc(p) : /^\d/.test(p) ? span('h-num', p) : WORDS.has(p) ? span('h-key', p)
             : players.has(p) ? span('h-player', p) : span('h-const', p)).join('');
@@ -91,7 +91,11 @@ export function highlightRules(text: string, errorLine: number): string {
             html = span('h-key', honest.trim()) + esc(honest.slice(honest.trimEnd().length)) + span('h-key', word) + esc(s1) +
                 span('h-action', name) + esc(s2) + span('h-key', by) + expression(rest);
         } else if (clause) {
-            html = esc(clause[1]) + span('h-key', clause[2]) + expression(clause[3]);
+            // next PLAYER or end
+            const orEnd = clause[2] === 'next' && clause[3].match(/^(.*?\s)(or)(\s+)(end)(\s*)$/);
+            html = esc(clause[1]) + span('h-key', clause[2]) + (orEnd
+                ? expression(orEnd[1]) + span('h-key', orEnd[2]) + esc(orEnd[3]) + span('h-key', orEnd[4]) + esc(orEnd[5])
+                : expression(clause[3]));
         } else if (header) {
             const [, key, sep, value] = header;
             html = span('h-key', key) + esc(sep) + expression(value);
