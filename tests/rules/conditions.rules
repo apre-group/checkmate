@@ -1,0 +1,34 @@
+# condition nodes: when blocks, a named case, next ... when ..., try ... catch ... in a case, numbers from the state
+players: Ann, Bob, Carol
+constants: fee
+unknown_constants: price, cost
+initial: fee > 0
+
+state: phase = open, n = 2
+
+honest move sell by Ann  # Ann offers
+  if phase = open
+  pay Ann: fee
+  reveal price, cost
+  when up: price > n * cost  # a good market
+    pay Ann: price - cost
+    set phase = closed
+    next Bob
+  when price <= n * cost
+    next try Carol catch Bob or end
+
+honest move buy by Bob
+  pay Bob: -price
+  next Carol when price > 10, end when price <= 10
+
+honest move check by Carol
+  if phase = closed
+  pay Carol: fee
+  end
+
+move wait by Ann
+  end
+
+honest move skip by Carol
+  if phase = open
+  end

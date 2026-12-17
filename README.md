@@ -129,7 +129,7 @@ CheckMate treats a file as JSON if it starts with `{`, and as the compact format
 
 Instead of writing the tree, a game can be described by its rules: who may make which move when, how it changes the state of the game and the payoffs, and who moves next.
 `scripts/rules.mjs GAME.rules [OUTPUT]` plays out every possible way the game can go and writes the tree in the compact format; the web page does this as you type.
-Rules describe games without condition nodes only: they cannot declare unknown constants or infinitesimals, and every `if` is decided from the state while the tree is built, so the tree has no condition nodes. For a [conditional game](#conditional-games-cefgs), write its tree in the compact format or in JSON.
+Every `if` is decided from the state while the tree is built; [conditional games](#conditional-games-cefgs) get their condition nodes from `when` (see [Condition nodes in rules](#condition-nodes-in-rules) below).
 Here is the centipede game of `examples/readable/centipede.rules`, which gives a tree of 7 leaves:
 
 ```
@@ -155,7 +155,7 @@ honest move pass by Ann, Bob  # the last round: they share the pile
   end
 ```
 
-The `players:`, `constants:`, `infinitesimals:`, `initial:` and property constraint lines are as in the compact format, and are copied into the tree.
+The `players:`, `constants:`, `infinitesimals:`, `unknown_constants:`, `unknown_infinitesimals:`, `initial:` and property constraint lines are as in the compact format, and are copied into the tree.
 `start: PLAYER` says who moves first (by default the first player), and `state: NAME = value, ...` lists what the game keeps track of: `yes`/`no`, numbers, or names (such as `phase = open`).
 Each move starts with `move NAME by PLAYER, ...`, or `honest move ...` for a move of the honest play, and has lines indented below it:
 - `if CONDITION`: the move is possible only when the condition holds (several `if` lines must all hold); conditions use `=`, `!=`, `<`, `<=`, `>`, `>=`, `and`, `or`, `not`, `+`, `-`, `*`, `/` and parentheses,
@@ -170,6 +170,32 @@ The tree has a node wherever a player moves: its branches are the moves of that 
 The honest histories are the plays along honest moves from the start; where several honest moves are possible, each gives an honest history.
 It is an error if a player who moves has no possible move (unless the move before says `or end`, or `try` names a player who has one), if two possible moves have the same name, if the honest play reaches a player without a possible honest move, if a number in the state gets larger than 2^64, or if the game does not end within 100 moves; errors name the line of the rules.
 A comment after a move describes it, as a comment after a branch does in the compact format.
+
+#### Condition nodes in rules
+
+What happens after a move can depend on unknown constants, revealed by a condition node right after the move:
+
+```
+unknown_constants: price, cost
+
+honest move sell by Ann
+  pay Ann: fee                 # in every case
+  reveal price                 # optional: unknowns revealed at the condition node, besides those after when
+  when up: price > n * cost    # a condition, named up; n is a number in the state
+    pay Ann: price - cost
+    set market = up
+    next Bob
+  when price <= n * cost
+    next try Carol catch Bob or end
+```
+
+gives `honest sell -> ? reveals price` with the conditions `if up: price > 2 * cost -> Bob` and `if price <= 2 * cost -> Carol` (where `n` is 2) below it.
+- `when [NAME:] CONDITION` starts a case of the move: a condition of the condition node, with lines of its own indented below it (`set`, `pay`, and `next` or `end`). The lines of the move itself (`if`, `set`, `pay`, `reveal`) go before its first `when` and apply in every case; the move's own `set`s come first, then those of the case, all computed from the state before the move.
+- A condition compares sums of constants, infinitesimals and numbers in the state (filled in when the tree is built), with `=`, `!=`, `<`, `<=`, `>`, `>=`, `and`, `or`, `not` and `yes`/`no`; it is written into the tree as CheckMate reads it (with `&`, `|`, `!`).
+- `next PLAYER when CONDITION, ...` is short for cases that differ only in what comes next: each part is `PLAYER when [NAME:] CONDITION`, where the player can be followed by `or end` or be a `try ... catch ...`, or `end when [NAME:] CONDITION`.
+- `reveal NAME, ...` without any `when` gives a condition node with the single condition `true`.
+- A case cannot have `if` lines, nor a condition node of its own: a further condition node needs another move first. The state cannot refer to unknown constants, so later moves can only depend on a case through the state, such as `set market = up` above.
+- The honest histories continue in every case, and the unknowns in the conditions and after `reveal` are revealed at the condition node; it is an error if a payoff at the end of a play uses an unknown that is not revealed by then. That the conditions of a condition node exclude each other and cover all cases is left to [CheckMate's validation](#validation).
 
 ### Validation
 

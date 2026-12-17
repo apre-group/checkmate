@@ -4,6 +4,7 @@
 # Run from the repo root: scripts/fuzz_rules.py [--num N] [--seed S]
 
 import argparse
+import itertools
 import json
 import os
 import random
@@ -31,6 +32,8 @@ class TooBig(Exception):
 
 
 MAX_COMPARED = 2000
+# honest histories multiply at condition nodes, and checkmate-convert and CheckMate list them all
+MAX_HISTORIES = 1000
 
 
 class Expected(Exception):
@@ -130,6 +133,17 @@ class Move:
         # a set line again
         # the lines of the move, its conditions, its set lines, and its next line
         self.line, self.condition_lines, self.set_lines, self.next_line = 0, [], [], 0
+        # a condition node after the move: the unknowns after reveal (and its line), and the cases (when), written as
+        # blocks or on one line (next PLAYER when CONDITION, ...)
+        self.reveals, self.reveal_line, self.cases, self.one_line = [], 0, [], False
+
+
+class Case:
+    """A case of a move: when [NAME:] CONDITION (None: true, for reveal without cases), with what follows it."""
+    def __init__(self, name, when, description=""):
+        self.name, self.when, self.description = name, when, description
+        self.sets, self.pays, self.end, self.next, self.or_end = [], [], False, [], False
+        self.line, self.set_lines, self.next_line = 0, [], 0
 
 
 def gen_rules(rng):
@@ -137,6 +151,9 @@ def gen_rules(rng):
     two = len(players) == 2
     constants = ["c%d" % i for i in range(rng.randint(1, 3))]
     infinitesimals = ["e%d" % i for i in range(rng.choice([0, 0, 1]))]
+    unknown_constants = ["u%d" % i for i in range(rng.choice([0, 0, 1, 2]))]
+    unknown_infinitesimals = ["w0"] if unknown_constants and rng.random() < 0.2 else []
+    unknowns = unknown_constants + unknown_infinitesimals
     bools = ["b%d" % i for i in range(rng.randint(0, 2))]
     ints = ["n%d" % i for i in range(rng.randint(0, 2))]
     phases = ["p0", "p1", "p2"] if rng.random() < 0.5 else []
@@ -190,11 +207,59 @@ def gen_rules(rng):
             ("assign", [assignment(v) for v in rng.sample(pool, rng.randint(1, len(pool)))])
         return ("if", bool_expr(1, True), [assignment(v) for v in rng.sample(pool, rng.randint(1, len(pool)))], rest)
 
+    def next_players():
+        return [("id", rng.choice(players + ["me"] + (["other"] if two else []))) for _ in range(rng.choice([1, 1, 1, 2, 2, 3]))]
+
+    # conditions that exclude each other and cover all cases, as CheckMate's validation wants them
+    def partition():
+        side = ("id", rng.choice(unknowns + constants)) if rng.random() < 0.8 else pay_expr(1)
+        # (often with a number in the state, which is filled in when the tree is built)
+        other = ("bin", rng.choice(["+", "*"]), ("id", rng.choice(ints)), pay_expr(0)) if ints and rng.random() < 0.5 else pay_expr(1)
+        a = ("bin", rng.choice(["<", "<=", ">", ">=", "=", "!="]), side, other)
+        r = rng.random()
+        if r < 0.35:
+            return [a, ("not", a)]
+        if r < 0.6:
+            return [("bin", op, a[2], a[3]) for op in ("<", "=", ">")]
+        if r < 0.8:
+            b = ("bin", rng.choice(["<", ">="]), ("id", rng.choice(unknowns)), ("num", Fraction(rng.randint(-2, 2))))
+            return [("bin", "and", a, b), ("bin", "and", a, ("not", b)), ("not", a)]
+        return [("bin", "or", a, ("id", "no")), ("bin", "and", ("not", a), ("id", "yes"))]
+
+    # a condition node after move m: a reveal without cases, cases on one line, or cases as blocks
+    def condition_node(m):
+        m.reveals = rng.sample(unknowns, rng.randint(0, len(unknowns)))
+        kind = rng.choice(["bare", "line", "blocks", "blocks"])
+        if kind == "bare":
+            m.reveals = m.reveals or [rng.choice(unknowns)]
+            return
+        m.one_line = kind == "line"
+        names = rng.random() < 0.3
+        # conditions use the state before the move: make the move change a number they may use
+        if ints and rng.random() < 0.6:
+            n = rng.choice(ints)
+            m.sets.append(("assign", [(n, ("bin", "+", ("id", n), ("num", Fraction(rng.randint(1, 3)))))]))
+        for i, when in enumerate(partition()):
+            c = Case("k%d" % i if names and rng.random() < 0.7 else "", when,
+                     "" if m.one_line or rng.random() < 0.8 else "case %d" % i)
+            # (a move that ends keeps ending, so that the clock still ends the game)
+            c.end = m.end or rng.random() < 0.2
+            if not c.end:
+                c.next, c.or_end = next_players(), rng.random() < 0.5
+            if not m.one_line:
+                if pool and rng.random() < 0.4:
+                    c.sets.append(if_line(1) if rng.random() < 0.5 else
+                                  ("assign", [assignment(v) for v in rng.sample(pool, rng.randint(1, len(pool)))]))
+                for _ in range(rng.choice([0, 0, 1, 2])):
+                    c.pays.append((rng.choice(players + ["me"] + (["other"] if two else [])), pay_expr(rng.randint(0, 2))))
+            m.cases.append(c)
+        m.end, m.next, m.or_end = False, [], False
+
     def pay_expr(d):
         if d <= 0 or rng.random() < 0.35:
             r = rng.random()
             if r < 0.5:
-                return ("id", rng.choice(constants + infinitesimals))
+                return ("id", rng.choice(constants + infinitesimals + unknowns))
             if r < 0.65 and ints:
                 return ("id", rng.choice(ints))
             return ("num", Fraction(rng.choice([0, 1, 2, 3, 10])) / rng.choice([1, 1, 2, 4, 5]))
@@ -234,9 +299,9 @@ def gen_rules(rng):
         for _ in range(rng.choice([0, 1, 1, 2, 3])):
             m.pays.append((rng.choice(players + ["me"] + (["other"] if two else [])), pay_expr(rng.randint(0, 3))))
         if not m.end:
-            m.next = [("id", rng.choice(players + ["me"] + (["other"] if two else [])))
-                      for _ in range(rng.choice([1, 1, 1, 2, 2, 3]))]
-            m.or_end = rng.random() < 0.5
+            m.next, m.or_end = next_players(), rng.random() < 0.5
+        if unknowns and rng.random() < 0.35:
+            condition_node(m)
         moves.append(m)
     # usually a way to end the game for every player, so that most games end
     if rng.random() < 0.85:
@@ -255,7 +320,7 @@ def gen_rules(rng):
             if line[0] == "assign":
                 return {e[1] for v, e in line[1] if v == "ph"}
             return {e[1] for v, e in line[2] if v == "ph"} | phases_set(line[3])
-        assigned = {state["ph"][1]} | {p for m in moves for line in m.sets for p in phases_set(line)}
+        assigned = {state["ph"][1]} | {p for m in moves for t in [m] + m.cases for line in t.sets for p in phases_set(line)}
 
         def known(e):
             if e[0] == "bin" and e[2] == ("id", "ph") and e[3][1] not in assigned:
@@ -272,8 +337,10 @@ def gen_rules(rng):
             return ("if", known(line[1]), [(v, known(e)) for v, e in line[2]], known_line(line[3]))
         for m in moves:
             m.conditions = [known(c) for c in m.conditions]
-            m.sets = [known_line(line) for line in m.sets]
+            for t in [m] + m.cases:
+                t.sets = [known_line(line) for line in t.sets]
     return {"players": players, "constants": constants, "infinitesimals": infinitesimals, "state": state,
+            "unknown_constants": unknown_constants, "unknown_infinitesimals": unknown_infinitesimals, "unknowns": unknowns,
             "start": rng.choice(players), "moves": moves, "initial": [c + " > 0" for c in constants if rng.random() < 0.5]}
 
 
@@ -285,6 +352,11 @@ def show_set(line, rng):
                                 " else " + show_set(line[3], rng) if line[3] else "")
 
 
+def show_next(t, rng):
+    """What follows next for a move or case t that does not end."""
+    return "".join("try %s catch " % show(e, rng) for e in t.next[:-1]) + show(t.next[-1], rng) + (" or end" if t.or_end else "")
+
+
 def write_rules(r, rng):
     """The rules as text, noting the line of each move and clause."""
     lines = ["# random rules"]
@@ -294,6 +366,9 @@ def write_rules(r, rng):
         lines.append("constants: " + ", ".join(r["constants"]))
     if r["infinitesimals"]:
         lines.append("infinitesimals: " + ", ".join(r["infinitesimals"]))
+    for key in ("unknown_constants", "unknown_infinitesimals"):
+        if r[key]:
+            lines.append("%s: %s" % (key, ", ".join(r[key])))
     lines += ["initial: " + c for c in r["initial"]]
     lines += ["", "start: " + r["start"]]
     r["start_line"] = len(lines)
@@ -314,19 +389,56 @@ def write_rules(r, rng):
             m.set_lines.append(len(lines))
         for who, e in m.pays:
             lines.append("  pay %s: %s" % (who, show(e, rng)))
-        lines.append("  end" if m.end else "  next " + "".join("try %s catch " % show(e, rng) for e in m.next[:-1]) +
-                     show(m.next[-1], rng) + (" or end" if m.or_end else ""))
-        m.next_line = len(lines)
+        if m.reveals:
+            lines.append("  reveal " + ", ".join(m.reveals))
+            m.reveal_line = len(lines)
+        when = lambda c: (c.name + ": " if c.name else "") + show(c.when, rng)
+        if m.one_line:
+            lines.append("  next " + ", ".join("%s when %s" % ("end" if c.end else show_next(c, rng), when(c)) for c in m.cases))
+            for c in m.cases:
+                c.line = c.next_line = len(lines)
+        elif m.cases:
+            for c in m.cases:
+                lines.append("  when " + when(c) + ("  # " + c.description if c.description else ""))
+                c.line = len(lines)
+                c.set_lines = []
+                for line in c.sets:
+                    lines.append("    set " + show_set(line, rng))
+                    c.set_lines.append(len(lines))
+                for who, e in c.pays:
+                    lines.append("    pay %s: %s" % (who, show(e, rng)))
+                lines.append("    end" if c.end else "    next " + show_next(c, rng))
+                c.next_line = len(lines)
+        else:
+            lines.append("  end" if m.end else "  next " + show_next(m, rng))
+            m.next_line = len(lines)
     return "\n".join(lines) + "\n"
 
 
 # ---- playing the rules out, independently of the compiler ----
 
-def play_out(r, point):
-    """The tree the rules give, as checkmate-convert writes it in JSON, and the honest histories; or Expected."""
+def condition_value(e, env, point):
+    """The truth of a condition after when at `point`: comparisons of payoff expressions, and, or, not, yes, no."""
+    kind = e[0]
+    if kind == "id":
+        return e[1] == "yes"
+    if kind == "not":
+        return not condition_value(e[1], env, point)
+    op = e[1]
+    if op in ("and", "or"):
+        l, r = condition_value(e[2], env, point), condition_value(e[3], env, point)
+        return l and r if op == "and" else l or r
+    l, r = amount(e[2], env, point), amount(e[3], env, point)
+    return {"=": l == r, "!=": l != r, "<": l < r, "<=": l <= r, ">": l > r, ">=": l >= r}[op]
+
+
+def play_out(r, point, cpoints):
+    """The tree the rules give, as checkmate-convert writes it in JSON (with the truths of each condition at `cpoints`
+    for its text), and the honest histories; or Expected."""
     players = r["players"]
     leaves = [0]
-    honest_histories = []
+    # payoffs are computed at `point`, and at points where one unknown differs, to see which unknowns they use
+    points = [point] + [dict(point, **{u: point[u] + Fraction(random.Random(u).randint(1, 999), 7)}) for u in r["unknowns"]]
 
     def env_of(state, turn):
         env = dict(state)
@@ -342,7 +454,8 @@ def play_out(r, point):
         return [m for m in r["moves"] if turn in m.players and
                 all(value(c, env, line) for c, line in zip(m.conditions, m.condition_lines))]
 
-    def play(turn, state, payoffs, history, line, honest):
+    def play(turn, state, payoffs, history, line, honest, revealed):
+        """The node, and the honest histories from it (if honest)."""
         possible = possible_at(turn, state)
         if len(history) >= MAX_DEPTH:
             raise Expected("does not end within", line)
@@ -356,50 +469,114 @@ def play_out(r, point):
             seen.add(m.name)
         if honest and not any(m.honest for m in possible):
             raise Expected("but none of their possible moves", line)
-        children = []
-        for m in possible:
-            new_state = dict(state)
 
-            def update(line, number):
-                if line[0] == "assign":
-                    for v, e in line[1]:
-                        new_state[v] = value(e, env, number)
-                elif value(line[1], env, number):
-                    update(("assign", line[2]), number)
-                elif line[3]:
-                    update(line[3], number)
-            for line, number in zip(m.sets, m.set_lines):
-                update(line, number)
-            new_payoffs = list(payoffs)
-            for who, e in m.pays:
+        # set and pay lines of a move or a case, all from the state before the move
+        def update(new_state, line, number):
+            if line[0] == "assign":
+                for v, e in line[1]:
+                    new_state[v] = value(e, env, number)
+            elif value(line[1], env, number):
+                update(new_state, ("assign", line[2]), number)
+            elif line[3]:
+                update(new_state, line[3], number)
+
+        def pay(new_payoffs, pays):
+            for who, e in pays:
                 i = players.index(env[who] if who in ("me", "other") else who)
-                new_payoffs[i] += amount(e, env, point)
+                new_payoffs[i] = [v + amount(e, env, pt) for v, pt in zip(new_payoffs[i], points)]
+
+        children, histories = [], []
+        for m in possible:
+            new_state, new_payoffs = dict(state), list(payoffs)
+            for line, number in zip(m.sets, m.set_lines):
+                update(new_state, line, number)
+            pay(new_payoffs, m.pays)
+            on_honest = honest and m.honest
+
+            def follow(t, state, payoffs, line, revealed):
+                """What follows move m, or a case t of it: the node, and the honest histories from it."""
+                # next try ... catch ...: the first player with a possible move, or else the last one
+                nxt = None
+                for e in [] if t.end else t.next:
+                    nxt = value(e, env_of(state, turn), t.next_line)
+                    if possible_at(nxt, state):
+                        break
+                # next ... or end: the game ends if the next player has no possible move
+                if t.end or (t.or_end and not possible_at(nxt, state)):
+                    leaves[0] += 1
+                    if leaves[0] > MAX_COMPARED:
+                        raise TooBig()
+                    for values in payoffs:
+                        for k, u in enumerate(r["unknowns"]):
+                            if u not in revealed and values[k + 1] != values[0]:
+                                raise Expected("which is not revealed yet", line)
+                    return {"utility": [{"player": p, "value": payoffs[i][0]} for i, p in enumerate(players)]}, [[]]
+                return play(nxt, state, payoffs, history + [m.name], line, on_honest, revealed)
+
             child = {"action": m.name}
             if m.description:
                 child["description"] = m.description
-            on_honest = honest and m.honest
-            # next try ... catch ...: the first player with a possible move, or else the last one
-            nxt = None
-            for e in [] if m.end else m.next:
-                nxt = value(e, env_of(new_state, turn), m.next_line)
-                if possible_at(nxt, new_state):
-                    break
-            # next ... or end: the game ends if the next player has no possible move
-            if m.end or (m.or_end and not possible_at(nxt, new_state)):
-                leaves[0] += 1
-                if leaves[0] > MAX_COMPARED:
-                    raise TooBig()
-                child["child"] = {"utility": [{"player": p, "value": new_payoffs[i]} for i, p in enumerate(players)]}
-                if on_honest:
-                    honest_histories.append(history + [m.name])
+            cases = m.cases
+            if m.reveals and not cases:
+                # reveal without cases: the one condition true
+                cases = [Case("", None)]
+                cases[0].end, cases[0].next, cases[0].or_end, cases[0].next_line = m.end, m.next, m.or_end, m.next_line
+                cases[0].line = m.reveal_line
+            if not cases:
+                child["child"], below = follow(m, new_state, new_payoffs, m.line, revealed)
+                found = [[m.name] + h for h in below]
             else:
-                child["child"] = play(nxt, new_state, new_payoffs, history + [m.name], m.line, on_honest)
+                now = set(revealed) | set(m.reveals)
+                for c in cases:
+                    now |= {n for n in names_in(c.when) if n in r["unknowns"]}
+                conditions, below = [], []
+                for c in cases:
+                    case_state, case_payoffs = dict(new_state), list(new_payoffs)
+                    for line, number in zip(c.sets, c.set_lines):
+                        update(case_state, line, number)
+                    pay(case_payoffs, c.pays)
+                    truth = tuple(c.when is None or condition_value(c.when, env, q) for q in cpoints)
+                    node, hs = follow(c, case_state, case_payoffs, c.line, now)
+                    condition = {"constraint": truth, "child": node}
+                    if c.name:
+                        condition["name"] = c.name
+                    if c.description:
+                        condition["description"] = c.description
+                    conditions.append(condition)
+                    below.append([{"condition": truth, "path": h} for h in hs])
+                child["child"] = {"condition": conditions}
+                if m.reveals:
+                    child["child"]["reveals"] = list(dict.fromkeys(m.reveals))
+                # an honest history continues in every condition: one for each combination of those below them
+                combinations = 1
+                for b in below:
+                    combinations *= len(b)
+                if on_honest and combinations > MAX_HISTORIES:
+                    raise TooBig()
+                found = [[m.name, list(combination)] for combination in itertools.product(*below)] if on_honest else []
             children.append(child)
-        return {"player": turn, "children": children}
+            if on_honest:
+                histories += found
+                if len(histories) > MAX_HISTORIES:
+                    raise TooBig()
+        return {"player": turn, "children": children}, histories
 
     state = {k: value(e, env_of({}, None), 0) for k, e in r["state"].items()}
-    tree = play(r["start"], state, [Fraction(0)] * len(players), [], r["start_line"], True)
-    return tree, honest_histories
+    tree, histories = play(r["start"], state, [[Fraction(0)] * len(points) for _ in players], [], r["start_line"], True,
+                           set())
+    return tree, histories
+
+
+def names_in(e):
+    if e is None:
+        return []
+    if e[0] == "id":
+        return [e[1]]
+    if e[0] in ("neg", "not"):
+        return names_in(e[1])
+    if e[0] == "num":
+        return []
+    return names_in(e[2]) + names_in(e[3])
 
 
 def evaluate_payoff(text, point):
@@ -411,7 +588,45 @@ def evaluate_payoff(text, point):
     return eval(code, {"Fraction": Fraction, "V": point})
 
 
-def compare(expected, actual, point, where="the root"):
+def evaluate_condition(text, point):
+    """A condition as the compiler writes it (comparisons of payoffs, & | ! and parentheses, true, false), at `point`."""
+    if not re.fullmatch(r"[\w.+\-* ()<>=!&|]*", text):
+        raise Bug("unexpected condition %r" % text)
+    code = re.sub(r"\d+(?:\.\d+)?|[A-Za-z_]\w*",
+                  lambda m: "Fraction('%s')" % m.group(0) if m.group(0)[0].isdigit() else
+                  m.group(0).capitalize() if m.group(0) in ("true", "false") else "V['%s']" % m.group(0), text)
+    code = re.sub(r"(?<![<>!=])=(?!=)", "==", code).replace("&", " and ").replace("|", " or ")
+    code = re.sub(r"!(?!=)", " not ", code)
+    return eval(code, {"Fraction": Fraction, "V": point})
+
+
+def truths(history, cpoints):
+    """An honest history from checkmate-convert, with its conditions replaced by their truths at `cpoints`."""
+    if isinstance(history, list):
+        return [truths(h, cpoints) for h in history]
+    if isinstance(history, dict):
+        return {"condition": tuple(evaluate_condition(history["condition"], q) for q in cpoints),
+                "path": truths(history["path"], cpoints)}
+    return history
+
+
+def compare(expected, actual, point, cpoints, where="the root"):
+    if "condition" in expected:
+        if not isinstance(actual.get("condition"), list) or len(actual["condition"]) != len(expected["condition"]):
+            raise Bug("at %s: expected a condition node with %d conditions, got %s" % (
+                where, len(expected["condition"]), json.dumps(actual)[:200]))
+        if actual.get("reveals", []) != expected.get("reveals", []):
+            raise Bug("at %s: reveals %s, expected %s" % (where, actual.get("reveals"), expected.get("reveals")))
+        for k, (e, a) in enumerate(zip(expected["condition"], actual["condition"])):
+            here = "%s, condition %d" % (where, k + 1)
+            got = tuple(evaluate_condition(a["constraint"], q) for q in cpoints)
+            if got != e["constraint"]:
+                raise Bug("at %s: %s is %s at %s, but should be %s" % (here, a["constraint"], got, cpoints, e["constraint"]))
+            for key in ("name", "description"):
+                if a.get(key) != e.get(key):
+                    raise Bug("at %s: %s %r, expected %r" % (here, key, a.get(key), e.get(key)))
+            compare(e["child"], a["child"], point, cpoints, here)
+        return
     if "utility" in expected:
         if "utility" not in actual:
             raise Bug("at %s: expected a leaf, got %s" % (where, json.dumps(actual)[:200]))
@@ -430,7 +645,7 @@ def compare(expected, actual, point, where="the root"):
     for e, a in zip(expected["children"], actual["children"]):
         if e.get("description") != a.get("description"):
             raise Bug("at %s %s: description %r, expected %r" % (where, e["action"], a.get("description"), e.get("description")))
-        compare(e["child"], a["child"], point, e["action"] if where == "the root" else where + " " + e["action"])
+        compare(e["child"], a["child"], point, cpoints, e["action"] if where == "the root" else where + " " + e["action"])
 
 
 def mutate(rng, text):
@@ -464,9 +679,12 @@ def fuzz_one(seed, stats):
         files += [src, game, game_json]
         with open(src, "w") as f:
             f.write(text)
-        point = {n: Fraction(rng.randint(-1000, 1000), rng.randint(1, 30)) for n in r["constants"] + r["infinitesimals"]}
+        symbols = r["constants"] + r["infinitesimals"] + r["unknowns"]
+        point = {n: Fraction(rng.randint(-1000, 1000), rng.randint(1, 30)) for n in symbols}
+        # conditions are compared at several points with small values, where a small change in them shows
+        cpoints = [{n: Fraction(rng.randint(-8, 8), rng.choice([1, 2])) for n in symbols} for _ in range(8)]
         try:
-            expected = play_out(r, point)
+            expected = play_out(r, point, cpoints)
         except Expected as e:
             expected = e
         except TooBig:
@@ -490,8 +708,8 @@ def fuzz_one(seed, stats):
             run([args.convert, game, game_json])
             actual = json.load(open(game_json))
             tree, honest = expected
-            compare(tree, actual["tree"], point)
-            if actual["honest_histories"] != honest:
+            compare(tree, actual["tree"], point, cpoints)
+            if truths(actual["honest_histories"], cpoints) != honest:
                 raise Bug("honest histories %s, expected %s" % (actual["honest_histories"], honest))
             stats["compiled"] = stats.get("compiled", 0) + 1
             if rng.random() < args.analyse:

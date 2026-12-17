@@ -28,6 +28,9 @@ honest move pass by Ann, Bob  # lets the pile grow
   set if me = Ann then round = round + 1 else round = round
   pay me: coin, Bob: 2 * coin
   next try other catch me or end
+  reveal coin
+  when big: coin > round
+    end
 `;
 
 test('the highlighted text is the text, with a newline at the end', () => {
@@ -49,11 +52,11 @@ test('the compact format', () => {
 
 test('rules', () => {
     const html = highlightRules(RULES, 0);
-    for (const word of ['move', 'by', 'if', 'set', 'pay', 'next', 'and', 'not', 'me', 'other', 'end', 'then', 'else', 'try', 'catch'])
+    for (const word of ['move', 'by', 'if', 'set', 'pay', 'next', 'and', 'not', 'me', 'other', 'end', 'then', 'else', 'try', 'catch', 'reveal', 'when'])
         assert.ok(classes(html, word).includes('h-key'), word);
     assert.deepEqual(classes(html, 'pass'), ['h-action']);
     assert.ok(classes(html, 'Bob').every(c => c === 'h-player'));
-    assert.deepEqual(classes(html, 'coin'), ['h-const', 'h-const', 'h-const']);
+    assert.deepEqual(classes(html, 'coin'), Array(5).fill('h-const'));
     assert.deepEqual(classes(html, '6'), ['h-num']);
 });
 

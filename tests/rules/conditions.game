@@ -1,0 +1,15 @@
+players: Ann, Bob, Carol
+constants: fee
+unknown_constants: price, cost
+initial: fee > 0
+
+Ann
+  honest sell -> ? reveals price, cost  # Ann offers
+    if up: price > 2 * cost -> Bob  # a good market
+      honest buy -> ?
+        if price > 10 -> Carol
+          honest check -> Ann: fee + price - cost, Bob: -price, Carol: fee
+        if price <= 10 -> Ann: fee + price - cost, Bob: -price, Carol: 0
+    if price <= 2 * cost -> Carol
+      honest skip -> Ann: fee, Bob: 0, Carol: 0
+  wait -> Ann: 0, Bob: 0, Carol: 0

@@ -65,6 +65,10 @@ export class Poly {
             }
         return result;
     }
+    // the symbols that occur in it
+    symbols(): Set<string> {
+        return new Set([...this.terms.keys()].flatMap(k => k ? k.split('*') : []));
+    }
     // the constant this is, or null if it has symbols
     asConstant(): Rational | null {
         if (this.terms.size === 0) return new Rational(0n);
