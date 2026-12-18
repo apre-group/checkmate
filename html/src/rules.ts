@@ -151,6 +151,9 @@ interface Rules {
     start: Clause<string>;
     state: Map<string, Clause<Expr>>;
     moves: Move[];
+    // payoff: pay lines, and if CONDITION with pay lines below it, added at every leaf from the state at the end
+    payoff: { cond: Clause<Expr> | null, pays: Pay[] }[];
+    payoffLine: number;
 }
 
 const PASS_THROUGH = ['initial', 'weak_immunity', 'weaker_immunity', 'collusion_resilience', 'practicality'];
@@ -159,8 +162,10 @@ function splitTop(text: string) { return text.split(',').map(s => s.trim()); }
 
 function parseRules(source: string): Rules {
     const rules: Rules = { header: [], players: [], symbols: new Set(), unknown: new Set(), start: { value: '', line: 0 },
-                           state: new Map(), moves: [] };
+                           state: new Map(), moves: [], payoff: [], payoffLine: 0 };
     let move: Move | null = null;
+    // in the payoff: section: the if whose pay lines are indented below it
+    let inPayoff = false, payoffIf: { indent: number, rule: Rules['payoff'][number] } | null = null;
     let block: { indent: number, c: Case } | null = null;  // the case whose lines are indented below its when
     source.split('\n').forEach((raw, k) => {
         const line = k + 1;
@@ -170,6 +175,25 @@ function parseRules(source: string): Rules {
         if (!code.trim()) return;
         if (code.includes('\t')) throw new RulesError(line, 'use spaces, not tabs');
         const body = code.trim();
+        if (/^\s/.test(code) && inPayoff) {
+            const indent = code.length - code.trimStart().length, [, word, rest = ''] = body.match(/^(\S+)\s*(.*)$/)!;
+            if (payoffIf && indent > payoffIf.indent) {
+                if (word !== 'pay') throw new RulesError(line, `expected pay below an if in payoff:, got "${word}" (join conditions with and)`);
+                payoffIf.rule.pays.push(...parsePays(rest, line));
+                return;
+            }
+            payoffIf = null;
+            if (word === 'if') {
+                const rule = { cond: { value: parseExpr(rest, line), line }, pays: [] };
+                rules.payoff.push(rule);
+                payoffIf = { indent, rule };
+            } else if (word === 'pay') {
+                rules.payoff.push({ cond: null, pays: parsePays(rest, line) });
+            } else {
+                throw new RulesError(line, `expected pay or if in payoff:, got "${word}"`);
+            }
+            return;
+        }
         if (/^\s/.test(code)) {
             if (!move) throw new RulesError(line, 'an indented line must belong to a move');
             const indent = code.length - code.trimStart().length, word = body.split(/\s/)[0];
@@ -193,6 +217,8 @@ function parseRules(source: string): Rules {
             return;
         }
         block = null;
+        inPayoff = false;
+        payoffIf = null;
         const m = body.match(/^(honest\s+)?move\s+(\S+)\s+by\s+(.+)$/);
         if (m) {
             if (!/^[A-Za-z_]\w*$/.test(m[2])) throw new RulesError(line, `bad move name "${m[2]}": use letters, digits and _`);
@@ -216,6 +242,11 @@ function parseRules(source: string): Rules {
             rules.header.push({ text: raw.trimEnd(), line });
         } else if (PASS_THROUGH.includes(key)) {
             rules.header.push({ text: raw.trimEnd(), line });
+        } else if (key === 'payoff') {
+            if (value.trim()) throw new RulesError(line, 'payoff: has its lines indented below it');
+            if (rules.payoffLine) throw new RulesError(line, `payoff: is already on line ${rules.payoffLine}`);
+            rules.payoffLine = line;
+            inPayoff = true;
         } else if (key === 'start') {
             rules.start = { value: value.trim(), line };
         } else if (key === 'state') {
@@ -249,11 +280,7 @@ function parseClause(move: Move, tail: Tail, body: string, line: number) {
     } else if (word === 'set') {
         tail.sets.push(...parseUpdates(rest, line));
     } else if (word === 'pay') {
-        for (const part of splitTop(rest)) {
-            const a = part.match(/^([A-Za-z_]\w*)\s*:\s*(.+)$/);
-            if (!a) throw new RulesError(line, `expected pay PLAYER: amount, got "${part}"`);
-            tail.pays.push({ value: { who: a[1], e: parseExpr(a[2], line) }, line });
-        }
+        tail.pays.push(...parsePays(rest, line));
     } else if (word === 'next') {
         decided();
         if (/\bwhen\b/.test(rest)) {
@@ -284,6 +311,14 @@ function parseClause(move: Move, tail: Tail, body: string, line: number) {
     } else {
         throw new RulesError(line, `expected if, set, pay, next, end, reveal or when, got "${word}"`);
     }
+}
+
+function parsePays(text: string, line: number): Pay[] {
+    return splitTop(text).map(part => {
+        const a = part.match(/^([A-Za-z_]\w*)\s*:\s*(.+)$/);
+        if (!a) throw new RulesError(line, `expected pay PLAYER: amount, got "${part}"`);
+        return { value: { who: a[1], e: parseExpr(a[2], line) }, line };
+    });
 }
 
 // what follows next: PLAYER, try PLAYER catch ..., each with or end after it
@@ -370,6 +405,20 @@ function check(rules: Rules) {
                     throw new RulesError(p.line, `${n} in a payoff must be a constant, an infinitesimal, or a number in the state`);
         }
     };
+    for (const r of rules.payoff) {
+        if (r.cond) {
+            if (!r.pays.length) throw new RulesError(r.cond.line, 'the if needs pay lines indented below it');
+            for (const n of names(r.cond.value)) known(n, r.cond.line, false);
+        }
+        for (const p of r.pays) {
+            if (p.value.who === 'me' || p.value.who === 'other')
+                throw new RulesError(p.line, `${p.value.who} only makes sense in a move: nobody moves at the end of the game`);
+            if (!players.includes(p.value.who)) throw new RulesError(p.line, `${p.value.who} is not a player`);
+            for (const n of names(p.value.e))
+                if (!symbols.has(n) && !state.has(n))
+                    throw new RulesError(p.line, `${n} in a payoff must be a constant, an infinitesimal, or a number in the state`);
+        }
+    }
     for (const m of rules.moves) {
         for (const p of m.players)
             if (!players.includes(p)) throw new RulesError(m.line, `${p} is not a player`);
@@ -563,6 +612,20 @@ export function compileRules(source: string): Compiled {
                             line: number, revealed: Set<string>) => {
                 const leaf = () => {
                     if (++leaves > MAX_LEAVES) throw new RulesError(line, `the game has more than ${MAX_LEAVES} ways to end`);
+                    // what payoff: adds, from the state at the end
+                    const end: Position = { turn: '', state, payoffs }, at = after(nextHistory);
+                    payoffs = payoffs.slice();
+                    for (const r of rules.payoff) {
+                        if (r.cond) {
+                            const v = evaluate(r.cond.value, end, players, r.cond.line, at);
+                            if (typeof v !== 'boolean') throw new RulesError(r.cond.line, `the condition is ${show(v)}, not yes or no${at}`);
+                            if (!v) continue;
+                        }
+                        for (const p of r.pays) {
+                            const i = players.indexOf(p.value.who);
+                            payoffs[i] = payoffs[i].add(payoff(p.value.e, end, symbols, p.line, at));
+                        }
+                    }
                     players.forEach((p, i) => {
                         for (const s of payoffs[i].symbols())
                             if (rules.unknown.has(s) && !revealed.has(s))

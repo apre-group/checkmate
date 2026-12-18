@@ -339,6 +339,58 @@ honest move go by A
     if 0.25 * c != -e & false -> A: 0`);
 });
 
+test('payoff: adds to the payoffs at every leaf, from the state at the end', () => {
+    assert.equal(tree(`players: A, B
+constants: m, fee
+infinitesimals: eps
+state: contract = null, n = 2
+
+payoff:  # at the end
+  pay A: -fee
+  if contract = unlocked
+    pay B: n * m, A: -n * m
+  if contract = expired and n > 1
+    pay A: -eps
+
+honest move lock by A
+  set contract = locked, n = 3
+  pay A: fee
+  next B
+move skip by A
+  end
+honest move unlock by B
+  set contract = unlocked
+  end
+move wait by B
+  set contract = expired
+  end
+`), `A
+  honest lock -> B
+    honest unlock -> A: -3 * m, B: 3 * m
+    wait -> A: -eps, B: 0
+  skip -> A: -fee, B: 0`);
+});
+
+test('payoff: counts for the unknowns that must be revealed', () => {
+    fails(`players: A
+unknown_constants: x
+payoff:
+  pay A: x
+honest move go by A
+  end
+`, 5, /the payoff of A uses x, which is not revealed yet \(after go\)/);
+    assert.equal(tree(`players: A
+unknown_constants: x
+payoff:
+  pay A: x
+honest move go by A
+  reveal x
+  end
+`), `A
+  honest go -> ? reveals x
+    if true -> A: x`);
+});
+
 test('descriptions follow the moves', () => {
     assert.equal(tree(`players: A, B
 honest move go by A  # goes on
@@ -407,6 +459,15 @@ test('errors in the rules', () => {
     fails('players: A\nunknown_constants: x\nstate: n = 0, p = q\nhonest move go by A\n  when y > 0\n    end\n', 5, /y after when must be a constant/);
     fails('players: A\nunknown_constants: x\nstate: n = 0, p = q\nhonest move go by A\n  if x > 0\n  end\n', 5, /x is a constant: it can only be paid or used after when/);
     fails('players: A\nstate: when = 0\nhonest move go by A\n  end\n', 2, /cannot be called when/);
+    fails('players: A, B\nstate: n = 2\npayoff: pay A: 1\nhonest move go by A\n  end\n', 3, /payoff: has its lines indented below it/);
+    fails('players: A, B\nstate: n = 2\npayoff:\n  pay me: 1\nhonest move go by A\n  end\n', 4, /me only makes sense in a move: nobody moves/);
+    fails('players: A, B\nstate: n = 2\npayoff:\n  pay C: 1\nhonest move go by A\n  end\n', 4, /C is not a player/);
+    fails('players: A, B\nstate: n = 2\npayoff:\n  pay A: p\nhonest move go by A\n  end\n', 4, /p in a payoff must be/);
+    fails('players: A, B\nstate: n = 2\npayoff:\n  if n > 1\n    if n > 2\nhonest move go by A\n  end\n', 5, /expected pay below an if in payoff:/);
+    fails('players: A, B\nstate: n = 2\npayoff:\n  if n > 1\nhonest move go by A\n  end\n', 4, /the if needs pay lines/);
+    fails('players: A, B\nstate: n = 2\npayoff:\n  if me = A\n    pay A: 1\nhonest move go by A\n  end\n', 4, /me only makes sense in a move/);
+    fails('players: A, B\nstate: n = 2\npayoff:\n  next A\nhonest move go by A\n  end\n', 4, /expected pay or if in payoff:/);
+    fails('players: A, B\nstate: n = 2\npayoff:\n  pay A: 1\npayoff:\n  pay B: 1\nhonest move go by A\n  end\n', 5, /payoff: is already on line 3/);
     fails('players: A\nstate: n = 0\nhonest move go by A\n  set if n = 0 then\n  end\n', 4, /expected set NAME = value, got ""/);
     fails('players: A\nstate: n = 0\nhonest move go by A\n  set if n = 0 then n = 1 else\n  end\n', 4, /expected set NAME = value, got ""/);
     fails('players: A\nstate: n = 0\nhonest move go by A\n  set if yes then if yes then n = 1\n  end\n', 4, /an if right after then/);
@@ -430,6 +491,7 @@ test('errors while playing the game out', () => {
     fails('players: A\nstate: n = 0\nhonest move go by A\n  set n = 1 / n\n  end\n', 4, /division by zero/);
     fails('players: A\nstate: n = 0\nhonest move go by A\n  set if n then n = 1\n  end\n', 4, /the condition is 0, not yes or no \(at the start\)/);
     fails('players: A\nstate: n = 0, p = q\nhonest move go by A\n  next p\n', 4, /q is not a player/);
+    fails('players: A\nstate: n = 0\npayoff:\n  if n\n    pay A: 1\nhonest move go by A\n  end\n', 4, /the condition is 0, not yes or no \(after go\)/);
     fails('players: A\nunknown_constants: x\nstate: n = 0, p = q\nhonest move go by A\n  pay A: x\n  end\n', 4, /the payoff of A uses x, which is not revealed yet \(after go\)/);
     fails('players: A\nunknown_constants: x\nstate: n = 0, p = q\nhonest move go by A\n  pay A: x\n  when n = 0\n    end\n', 6, /the payoff of A uses x, which is not revealed yet/);
     fails('players: A\nunknown_constants: x\nstate: n = 0, p = q\nhonest move go by A\n  when x\n    end\n', 5, /expected a comparison after when/);

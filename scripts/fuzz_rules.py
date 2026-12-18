@@ -312,6 +312,12 @@ def gen_rules(rng):
             m.conditions.append(("bin", "<", ("id", "t"), ("num", Fraction(limit))))
         moves.append(m)
     rng.shuffle(moves)
+    # payoff: [condition or None, [(player, amount), ...], line of the condition], added at every leaf
+    payoff = []
+    if rng.random() < 0.5:
+        for _ in range(rng.randint(1, 4)):
+            payoff.append([bool_expr(rng.randint(0, 2), False) if rng.random() < 0.7 else None,
+                           [(rng.choice(players), pay_expr(rng.randint(0, 2))) for _ in range(rng.randint(1, 2))], 0])
     # the compiler takes a name compared with that is never assigned for a misspelling, so compare with assigned ones
     if phases:
         def phases_set(line):
@@ -339,7 +345,10 @@ def gen_rules(rng):
             m.conditions = [known(c) for c in m.conditions]
             for t in [m] + m.cases:
                 t.sets = [known_line(line) for line in t.sets]
-    return {"players": players, "constants": constants, "infinitesimals": infinitesimals, "state": state,
+        for rule in payoff:
+            if rule[0] is not None:
+                rule[0] = known(rule[0])
+    return {"payoff": payoff, "players": players, "constants": constants, "infinitesimals": infinitesimals, "state": state,
             "unknown_constants": unknown_constants, "unknown_infinitesimals": unknown_infinitesimals, "unknowns": unknowns,
             "start": rng.choice(players), "moves": moves, "initial": [c + " > 0" for c in constants if rng.random() < 0.5]}
 
@@ -374,6 +383,16 @@ def write_rules(r, rng):
     r["start_line"] = len(lines)
     if r["state"]:
         lines.append("state: " + ", ".join("%s = %s" % (k, show(v, rng)) for k, v in r["state"].items()))
+    if r["payoff"]:
+        lines.append("payoff:" + ("  # at the end" if rng.random() < 0.3 else ""))
+        for rule in r["payoff"]:
+            pays = ", ".join("%s: %s" % (who, show(e, rng)) for who, e in rule[1])
+            if rule[0] is None:
+                lines.append("  pay " + pays)
+            else:
+                lines.append("  if " + show(rule[0], rng))
+                rule[2] = len(lines)
+                lines.append("    pay " + pays)
     for m in r["moves"]:
         lines.append("")
         lines.append("%smove %s by %s%s" % ("honest " if m.honest else "", m.name, ", ".join(m.players),
@@ -506,6 +525,14 @@ def play_out(r, point, cpoints):
                     leaves[0] += 1
                     if leaves[0] > MAX_COMPARED:
                         raise TooBig()
+                    # payoff:, from the state at the end
+                    payoffs = list(payoffs)
+                    end = env_of(state, None)
+                    for condition, pays, number in r["payoff"]:
+                        if condition is None or value(condition, end, number):
+                            for who, e in pays:
+                                i = players.index(who)
+                                payoffs[i] = [v + amount(e, end, pt) for v, pt in zip(payoffs[i], points)]
                     for values in payoffs:
                         for k, u in enumerate(r["unknowns"]):
                             if u not in revealed and values[k + 1] != values[0]:

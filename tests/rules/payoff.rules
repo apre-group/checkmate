@@ -1,0 +1,27 @@
+# payoff: an unconditional pay line, and pay lines under ifs over the state at the end
+players: A, B
+constants: m, fee
+infinitesimals: eps
+state: contract = null, n = 2
+
+payoff:  # at the end
+  pay A: -fee
+  if contract = unlocked
+    pay B: n * m, A: -n * m
+  if contract = expired and n > 1
+    pay A: -eps
+
+honest move lock by A
+  set contract = locked
+  next B
+
+move skip by A
+  end
+
+honest move unlock by B
+  set contract = unlocked
+  end
+
+move wait by B
+  set contract = expired
+  end

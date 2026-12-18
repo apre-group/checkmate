@@ -165,6 +165,17 @@ Each move starts with `move NAME by PLAYER, ...`, or `honest move ...` for a mov
 - `next PLAYER` (any expression that gives a player), `next PLAYER or end`, or `end`: after `next PLAYER or end`, the game ends if none of the moves of that player is possible (computed from the state after the move), and goes on with them otherwise.
   Instead of a player, `next` can name several in turn, `try PLAYER catch PLAYER` (where `catch` can be followed by `try` again, as in `next try Bob catch try Carol catch Ann`): the first of them who has a possible move moves next; if none has, it is the last one (or the end, with `or end`).
 
+A `payoff:` section adds to the payoff at every leaf, computed from the state at the end of the play, on top of everything paid on the way:
+
+```
+payoff:
+  pay Ann: -fee                    # at every leaf
+  if contract = unlocked           # at the leaves where the condition holds
+    pay Bob: amount, Ann: -amount
+```
+
+Its lines are `pay PLAYER: amount, ...` and `if CONDITION` with `pay` lines indented below it, where amounts and conditions are as in moves, except that `me` and `other` are not allowed (nobody moves at the end of the game).
+
 In a move by several players, `me` is the player who moves, and in a game of two players, `other` is the other one.
 The tree has a node wherever a player moves: its branches are the moves of that player that are possible, in the order of the rules, and the payoff at a leaf is the sum of everything paid on the way, simplified.
 The honest histories are the plays along honest moves from the start; where several honest moves are possible, each gives an honest history.
