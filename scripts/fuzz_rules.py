@@ -387,6 +387,13 @@ def gen_rules(rng):
             return ("neg", pay_expr(d - 1, in_move))
         if r < 0.2:
             return ("bin", "/", pay_expr(d - 1, in_move), ("num", Fraction(rng.choice([1, 2, 4, 5, 8]))))
+        if r < 0.25 and constants and unknowns:
+            # divided by a product of constants (which are not 0 at the point), which CheckMate reads only in games
+            # with condition nodes or unknowns
+            by = ("id", rng.choice(constants))
+            if rng.random() < 0.3:
+                by = ("bin", "*", ("num", Fraction(rng.choice([2, 4, 5]))), by)
+            return ("bin", "/", pay_expr(d - 1, in_move), by)
         if r < 0.35:
             # products of constants (CheckMate does not multiply infinitesimals with each other)
             factor = ("id", rng.choice(constants)) if rng.random() < 0.6 else ("num", Fraction(rng.randint(-3, 3)))
@@ -396,7 +403,7 @@ def gen_rules(rng):
     moves = []
     for _ in range(rng.randint(2, 6)):
         who = rng.sample(players, rng.randint(1, len(players)))
-        m = Move(rng.choice(["go", "stop", "up", "down", "wait", "left", "right", "pass", "take", "fold"]), who, rng.random() < 0.75,
+        m = Move(rng.choice(["go", "stop", "up", "down", "wait", "left", "right", "pass", "take", "fold", "U+", "U-", "a-b"]), who, rng.random() < 0.75,
                  rng.choice(["", "", "", "the %s move" % rng.choice(["first", "last", "odd"]), "a < b & c"]))
         # parameters, in scope while the move is made
         scope.update(nums=[], players=[], bools=[], sets=[])
@@ -810,8 +817,8 @@ def names_in(e):
 
 
 def evaluate_payoff(text, point):
-    """A payoff as the compiler writes it (numbers, names, + - * and parentheses), at `point`."""
-    if not re.fullmatch(r"[\w.+\-* ()]*", text):
+    """A payoff as the compiler writes it (numbers, names, + - * / and parentheses), at `point`."""
+    if not re.fullmatch(r"[\w.+\-*/ ()]*", text):
         raise Bug("unexpected payoff %r" % text)
     code = re.sub(r"\d+(?:\.\d+)?|[A-Za-z_]\w*",
                   lambda m: "Fraction('%s')" % m.group(0) if m.group(0)[0].isdigit() else "V['%s']" % m.group(0), text)
@@ -820,7 +827,7 @@ def evaluate_payoff(text, point):
 
 def evaluate_condition(text, point):
     """A condition as the compiler writes it (comparisons of payoffs, & | ! and parentheses, true, false), at `point`."""
-    if not re.fullmatch(r"[\w.+\-* ()<>=!&|]*", text):
+    if not re.fullmatch(r"[\w.+\-*/ ()<>=!&|]*", text):
         raise Bug("unexpected condition %r" % text)
     code = re.sub(r"\d+(?:\.\d+)?|[A-Za-z_]\w*",
                   lambda m: "Fraction('%s')" % m.group(0) if m.group(0)[0].isdigit() else
@@ -910,9 +917,11 @@ def fuzz_one(seed, stats):
         with open(src, "w") as f:
             f.write(text)
         symbols = r["constants"] + r["infinitesimals"] + r["unknowns"]
-        point = {n: Fraction(rng.randint(-1000, 1000), rng.randint(1, 30)) for n in symbols}
+        point = {n: Fraction(rng.choice([-1, 1]) * rng.randint(1, 1000), rng.randint(1, 30)) for n in symbols}
         # conditions are compared at several points with small values, where a small change in them shows
-        cpoints = [{n: Fraction(rng.randint(-8, 8), rng.choice([1, 2])) for n in symbols} for _ in range(8)]
+        # (constants are not 0, as amounts can be divided by them)
+        cpoints = [{n: Fraction(rng.choice([v for v in range(-8, 9) if v or n not in r["constants"]]), rng.choice([1, 2]))
+                    for n in symbols} for _ in range(8)]
         try:
             expected = play_out(r, point, cpoints)
         except Expected as e:

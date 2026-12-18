@@ -682,6 +682,8 @@ test('errors in the rules', () => {
     fails('players: A\n\thonest move go by A\n', 2, /tabs/);
     fails('players: A\n  if x\n', 2, /must belong to a move/);
     fails('players: A\nhonest move 1go by A\n  end\n', 2, /bad move name/);
+    fails('players: A\nhonest move -go by A\n  end\n', 2, /bad move name/);
+    fails('players: A\nhonest move go* by A\n  end\n', 2, /bad move name/);
     fails('players: A\nmove go\n', 2, /expected move NAME by PLAYER/);
     fails('players: A\nwhatever: 1\nhonest move go by A\n  end\n', 2, /unknown setting/);
     fails('players: A\nthis is not a setting\n', 2, /expected a setting/);
@@ -760,14 +762,34 @@ test('errors while playing the game out', () => {
     fails('players: A\nunknown_constants: x\nstate: n = 0, p = q\nhonest move go by A\n  when x > 1 / 3\n    end\n', 5, /the condition has the coefficient 1\/3/);
     fails('players: A\nstate: n = 0, p = q\nhonest move go by A\n  if n = 0\n  set n = 1\n  next try A catch p\n', 6, /q is not a player \(at the start\)/);
     fails('players: A\nstate: b = yes\nhonest move go by A\n  pay A: b\n  end\n', 4, /b is true, not a number/);
-    fails('players: A\nconstants: c\nhonest move go by A\n  pay A: 1 / c\n  end\n', 4, /divided by a number/);
+    fails('players: A\nconstants: c\nhonest move go by A\n  pay A: 1 / (c + 1)\n  end\n', 4, /divided by a number other than 0 or a product of constants/);
+    fails('players: A\nconstants: c\nhonest move go by A\n  pay A: 1 / (c - c)\n  end\n', 4, /divided by a number other than 0/);
+    fails('players: A\nconstants: c\nhonest move go by A\n  pay A: 1 / c\n  end\n', 4, /divided by constants in a game with condition nodes or unknown constants/);
+    fails('players: A\nconstants: c\nhonest move go by A\n  end\npayoff:\n  pay A: 2 / c\n', 6, /divided by constants in a game with/);
+    fails('players: A\nconstants: c\nunknown_constants: u\nhonest move go by A\n  pay A: 1 / (3 * c)\n  end\n', 4, /1\/3/);
     fails('players: A\nconstants: c\nhonest move go by A\n  pay A: c / 3\n  end\n', 3, /1\/3/);
     fails('players: A\nstate: n = 2\nhonest move square by A\n  set n = n * n\n  next A\n', 4, /larger than 2\^64 \(after square square square square square square\)/);
     fails('players: A\nstate: n = 1\nhonest move halve by A\n  set n = n / 3\n  next A\n', 4, /larger than 2\^64/);
 });
 
+test('move names can have + and - after the first character', () => {
+    const { text } = compileRules('players: A, B\nhonest move U+ by A\n  next B\nhonest move U- by B\n  end\nmove go-on_2 by A\n  end\n');
+    assert.equal(text.slice(text.indexOf('\nA\n') + 1), 'A\n  honest U+ -> B\n    honest U- -> A: 0, B: 0\n  go-on_2 -> A: 0, B: 0\n');
+});
+
+test('payoffs divided by products of constants', () => {
+    // (CheckMate reads / only in games with condition nodes or unknowns)
+    const { text } = compileRules('players: A\nconstants: c, d\nunknown_constants: u\nhonest move go by A\n  pay A: (c + 2 * d) * d / (2 * c * d) - d / c * c\n  end\n');
+    assert.equal(text.slice(text.indexOf('\nA\n') + 1), 'A\n  honest go -> A: 0.5 + d / c - d\n');
+});
+
+test('honest_utility lines are copied', () => {
+    const { text } = compileRules('players: A\nhonest_utility: A: 1\nhonest move go by A\n  end\n');
+    assert.ok(text.startsWith('players: A\nhonest_utility: A: 1\n'));
+});
+
 test('every example compiles', () => {
-    for (const name of ['loan', 'loan_with_deposit', 'market_entry', 'closing_channel', 'centipede', 'routing']) {
+    for (const name of ['loan', 'loan_with_deposit', 'market_entry', 'closing_channel', 'centipede', 'routing', 'closing', 'devcon_auction', 'fAsset-simplified-minting', 'makerDAO']) {
         const { text, leaves } = compileRules(readFileSync(`examples/readable/${name}.rules`, 'utf8'));
         assert.ok(leaves > 0 && text.includes('honest'), name);
     }

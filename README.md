@@ -155,13 +155,13 @@ honest move pass by Ann, Bob  # the last round: they share the pile
   end
 ```
 
-The `players:`, `constants:`, `infinitesimals:`, `unknown_constants:`, `unknown_infinitesimals:`, `initial:` and property constraint lines are as in the compact format, and are copied into the tree.
+The `players:`, `constants:`, `infinitesimals:`, `unknown_constants:`, `unknown_infinitesimals:`, `initial:`, property constraint and `honest_utility:` lines are as in the compact format, and are copied into the tree.
 `start: PLAYER` says who moves first (by default the first player), and `state: NAME = value, ...` lists what the game keeps track of: `yes`/`no`, numbers, or names (such as `phase = open`).
-Each move starts with `move NAME by PLAYER, ...`, or `honest move ...` for a move of the honest play, and has lines indented below it:
+Each move starts with `move NAME by PLAYER, ...`, or `honest move ...` for a move of the honest play, and has lines indented below it (a name has letters, digits and `_`, and after the first character also `+` and `-`, as in `U+`):
 - `if CONDITION`: the move is possible only when the condition holds (several `if` lines must all hold); conditions use `=`, `!=`, `<`, `<=`, `>`, `>=`, `and`, `or`, `not`, `+`, `-`, `*`, `/` and parentheses,
 - `set NAME = value, ...`: changes the state (all values are computed from the state before the move),
 - `set if CONDITION then NAME = value, ... else NAME = value, ...`: changes the state depending on a condition over the state and the player who moves, such as `set if me = Ann then n = n + 2, done = yes else n = n + 1`; the `else` part can be left out, or be another `if` (`else if CONDITION then ...`), and only the values of the branch taken are computed,
-- `pay PLAYER: amount, ...`: adds the amount, an expression over constants, infinitesimals and numbers in the state (before the move), to the player's payoff (the player can be any expression that gives one, such as `prev(me)`),
+- `pay PLAYER: amount, ...`: adds the amount, an expression over constants, infinitesimals and numbers in the state (before the move), to the player's payoff (the player can be any expression that gives one, such as `prev(me)`); an amount can be divided by a number, and in a game with condition nodes or unknown constants also by a product of constants (`bid / price`), but not by a sum (CheckMate reads `/` only in those games),
 - `next PLAYER` (any expression that gives a player), `next PLAYER or end`, or `end`: after `next PLAYER or end`, the game ends if none of the moves of that player is possible (computed from the state after the move), and goes on with them otherwise.
   Instead of a player, `next` can name several in turn, `try PLAYER catch PLAYER` (where `catch` can be followed by `try` again, as in `next try Bob catch try Carol catch Ann`): the first of them who has a possible move moves next; if none has, it is the last one (or the end, with `or end`).
 
@@ -194,6 +194,8 @@ A move can have parameters, `move NAME(PARAM: values, ...) by PLAYER, ...`, wher
 It stands for a move for each combination of values, named after them (`lock_1_none`, `lock_1_some`, `lock_2_none`, ...), in which the parameters are those values: they can be used in the move's lines, and after `by`.
 A subset is named after its players joined by `+`, or `none` if it is empty (`share_A+B`, `share_none`); `PLAYER in S` says whether a player is in a set, `size(S)` how many are, and two sets compare with `=` and `!=`, as in `move share(to: subsets of players) by A` with `if not me in to and size(to) > 0`.
 `examples/readable/routing.rules` uses all of these for the routing game of `examples/key_examples/routing_game-three.py`, whose tree it gives up to the names of the locking and sharing moves (13418 leaves).
+`examples/readable/closing.rules` gives the closing game of `examples/key_examples/closing_game.py`: the tree of `closing_game-supertree.json` with its eight subtrees in place (147 leaves).
+The games with condition nodes `devcon_auction`, `fAsset-simplified-minting` and `makerDAO` of `examples/conditional_actions` are in `examples/readable` as rules too, and give the same trees as their JSON files.
 
 In a move by several players, `me` is the player who moves, and in a game of two players, `other` is the other one.
 The tree has a node wherever a player moves: its branches are the moves of that player that are possible, in the order of the rules, and the payoff at a leaf is the sum of everything paid on the way, simplified.

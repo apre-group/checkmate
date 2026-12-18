@@ -1,0 +1,104 @@
+# The Devcon auction, as in examples/conditional_actions/devcon_auction.py with 3 players, k = 1 auction winner and
+# m = 1 lottery winner: Player0 has bid bid_0_player_0, then Player1 and Player2 bid in turn, the reserve price R or
+# more than the highest bid so far. Then a lottery, unknown while bidding, puts the players in an order: pl0, pl1, pl2
+# are their places in it. The highest bidder wins the auction; the first in the lottery gets a ticket for R, or the
+# second if the first won the auction. The auction winner pays R if first in the lottery, and else the second highest
+# bid. Everyone else gets -epsilon.
+players: Player0, Player1, Player2
+constants: R, increment, bid_0_player_0, bid_0_player_2, bid_0_player_1, bid_1_player_2
+unknown_constants: pl0, pl1, pl2
+infinitesimals: alpha, epsilon
+initial: R > 0
+initial: increment >= 0
+initial: alpha > 0
+initial: epsilon > 0
+initial: ( ( pl0 = 0 & pl1 = 1 & pl2 = 2 ) | ( pl0 = 0 & pl2 = 1 & pl1 = 2 ) | ( pl1 = 0 & pl0 = 1 & pl2 = 2 ) | ( pl1 = 0 & pl2 = 1 & pl0 = 2 ) | ( pl2 = 0 & pl0 = 1 & pl1 = 2 ) | ( pl2 = 0 & pl1 = 1 & pl0 = 2 ) )
+initial: bid_0_player_2 >= bid_0_player_0 + increment
+initial: bid_0_player_1 >= bid_0_player_0 + increment
+initial: bid_1_player_2 >= bid_0_player_1 + increment
+
+start: Player1
+# what each player bid (res: R, b01: bid_0_player_1, ...), who bid highest, what the second highest bid is,
+# and the first two in the lottery
+state: bid[p] = none for p in players
+state: top = Player0, second = res, lot1 = none, lot2 = none
+
+honest move bid_reserved by Player1
+  set bid[Player0] = b00, bid[me] = res
+  next Player2
+
+honest move outbid by Player1
+  set bid[Player0] = b00, bid[me] = b01, top = me, second = b00
+  next Player2
+
+honest move bid_reserved by Player2
+  set bid[me] = res
+  reveal pl0, pl1, pl2
+  when pl0 = 0 and pl1 = 1 and pl2 = 2
+    set lot1 = Player0, lot2 = Player1
+    end
+  when pl0 = 0 and pl2 = 1 and pl1 = 2
+    set lot1 = Player0, lot2 = Player2
+    end
+  when pl1 = 0 and pl0 = 1 and pl2 = 2
+    set lot1 = Player1, lot2 = Player0
+    end
+  when pl1 = 0 and pl2 = 1 and pl0 = 2
+    set lot1 = Player1, lot2 = Player2
+    end
+  when pl2 = 0 and pl0 = 1 and pl1 = 2
+    set lot1 = Player2, lot2 = Player0
+    end
+  when pl2 = 0 and pl1 = 1 and pl0 = 2
+    set lot1 = Player2, lot2 = Player1
+    end
+
+honest move outbid by Player2  # bid_1_player_2 if Player1 outbid before
+  set if bid[Player1] = b01 then bid[me] = b12 else bid[me] = b02
+  set top = me, second = bid[top]
+  reveal pl0, pl1, pl2
+  when pl0 = 0 and pl1 = 1 and pl2 = 2
+    set lot1 = Player0, lot2 = Player1
+    end
+  when pl0 = 0 and pl2 = 1 and pl1 = 2
+    set lot1 = Player0, lot2 = Player2
+    end
+  when pl1 = 0 and pl0 = 1 and pl2 = 2
+    set lot1 = Player1, lot2 = Player0
+    end
+  when pl1 = 0 and pl2 = 1 and pl0 = 2
+    set lot1 = Player1, lot2 = Player2
+    end
+  when pl2 = 0 and pl0 = 1 and pl1 = 2
+    set lot1 = Player2, lot2 = Player0
+    end
+  when pl2 = 0 and pl1 = 1 and pl0 = 2
+    set lot1 = Player2, lot2 = Player1
+    end
+
+payoff:
+  if not (p = lot1 or p = top or p = lot2 and lot1 = top) for p in players
+    pay p: -epsilon
+  # the winners: the value of their bid, less what they pay
+  if (p = lot1 or p = top or p = lot2 and lot1 = top) for p in players
+    pay p: alpha
+  if (p = lot1 or p = top or p = lot2 and lot1 = top) and bid[p] = res for p in players
+    pay p: R
+  if (p = lot1 or p = top or p = lot2 and lot1 = top) and bid[p] = b00 for p in players
+    pay p: bid_0_player_0
+  if (p = lot1 or p = top or p = lot2 and lot1 = top) and bid[p] = b01 for p in players
+    pay p: bid_0_player_1
+  if (p = lot1 or p = top or p = lot2 and lot1 = top) and bid[p] = b02 for p in players
+    pay p: bid_0_player_2
+  if (p = lot1 or p = top or p = lot2 and lot1 = top) and bid[p] = b12 for p in players
+    pay p: bid_1_player_2
+  # a lottery ticket costs R
+  if p = lot1 or p = lot2 and lot1 = top for p in players
+    pay p: -R
+  # the auction winner outside the lottery pays the second highest bid
+  if p = top and p != lot1 and second = res for p in players
+    pay p: -R
+  if p = top and p != lot1 and second = b00 for p in players
+    pay p: -bid_0_player_0
+  if p = top and p != lot1 and second = b01 for p in players
+    pay p: -bid_0_player_1

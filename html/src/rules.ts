@@ -224,7 +224,7 @@ interface Rules {
     payoffLine: number;
 }
 
-const PASS_THROUGH = ['initial', 'weak_immunity', 'weaker_immunity', 'collusion_resilience', 'practicality'];
+const PASS_THROUGH = ['initial', 'weak_immunity', 'weaker_immunity', 'collusion_resilience', 'practicality', 'honest_utility'];
 
 function splitTop(text: string) { return text.split(',').map(s => s.trim()); }
 
@@ -291,7 +291,7 @@ function parseRules(source: string): Rules {
         payoffIf = null;
         const m = body.match(/^(honest\s+)?move\s+([^\s(]+)\s*(?:\((.*)\))?\s+by\s+(.+)$/);
         if (m) {
-            if (!/^[A-Za-z_]\w*$/.test(m[2])) throw new RulesError(line, `bad move name "${m[2]}": use letters, digits and _`);
+            if (!/^[A-Za-z_][\w+-]*$/.test(m[2])) throw new RulesError(line, `bad move name "${m[2]}": use letters, digits, _, + and - (not first)`);
             move = { name: m[2], params: m[3] === undefined ? [] : parseParams(m[3], line), players: splitTop(m[4]),
                      honest: !!m[1], description, line, conditions: [], sets: [], pays: [], reveals: [], cases: [] };
             rules.moves.push(move);
@@ -832,8 +832,10 @@ function key(name: string, args: Expr[], pos: Position, players: string[], line:
     return k;
 }
 
-function payoff(e: Expr, pos: Position, symbols: Set<string>, line: number, where: string, players: string[]): Poly {
-    const ev = (e: Expr): Poly => payoff(e, pos, symbols, line, where, players);
+// `divide`: whether amounts can be divided by constants, which CheckMate reads only in games with condition nodes or
+// unknowns
+function payoff(e: Expr, pos: Position, symbols: Set<string>, line: number, where: string, players: string[], divide = true): Poly {
+    const ev = (e: Expr): Poly => payoff(e, pos, symbols, line, where, players, divide);
     switch (e.k) {
         case 'num': return Poly.constant(e.v);
         case 'id': {
@@ -861,9 +863,11 @@ function payoff(e: Expr, pos: Position, symbols: Set<string>, line: number, wher
             if (e.op === '-') return l.add(r.neg());
             if (e.op === '*') return l.mul(r);
             if (e.op === '/') {
-                const c = r.asConstant();
-                if (!c || c.isZero()) throw new RulesError(line, 'a payoff can only be divided by a number other than 0');
-                return l.mul(Poly.constant(new Rational(c.d, c.n)));
+                const inv = r.inverse();
+                if (!inv) throw new RulesError(line, 'a payoff can only be divided by a number other than 0 or a product of constants, such as 2 * price, not by a sum');
+                if (!divide && inv.symbols().size)
+                    throw new RulesError(line, 'a payoff can only be divided by constants in a game with condition nodes or unknown constants (CheckMate reads / only there)');
+                return l.mul(inv);
             }
             throw new RulesError(line, `${e.op} in a payoff`);
         }
@@ -897,6 +901,8 @@ export function compileRules(source: string): Compiled {
     const rules = parseRules(source);
     check(rules);
     const { players, symbols } = rules;
+    // a game with condition nodes or unknowns, which CheckMate reads as a CEFG
+    const conditional = rules.unknown.size > 0 || rules.moves.some(m => m.cases.length > 0 || m.reveals.length > 0);
     const out: string[] = [], lines: number[] = [0];
     const emit = (text: string, line: number) => { out.push(text); lines.push(line); };
     for (const h of rules.header) emit(h.text, h.line);
@@ -961,7 +967,7 @@ export function compileRules(source: string): Compiled {
         const pay = (payoffs: Poly[], ps: Pay[]) => {
             for (const p of ps) {
                 const i = paid(p, pos, where);
-                payoffs[i] = payoffs[i].add(payoff(p.value.e, pos, symbols, p.line, where, players));
+                payoffs[i] = payoffs[i].add(payoff(p.value.e, pos, symbols, p.line, where, players, conditional));
             }
         };
         for (const m of possible) {
@@ -986,7 +992,7 @@ export function compileRules(source: string): Compiled {
                         }
                         for (const p of r.pays) {
                             const i = paid(p, end, at);
-                            payoffs[i] = payoffs[i].add(payoff(p.value.e, end, symbols, p.line, at, players));
+                            payoffs[i] = payoffs[i].add(payoff(p.value.e, end, symbols, p.line, at, players, conditional));
                         }
                     }
                     players.forEach((p, i) => {

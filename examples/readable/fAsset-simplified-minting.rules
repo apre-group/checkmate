@@ -1,0 +1,87 @@
+# Minting fAssets, as in examples/conditional_actions/fAsset-simplified-minting.py: the minter M, the liquidator L and the agent A.
+# After M's move, the prices of BTC and FLR change, which is not known before: a condition node reveals
+# them, with the amounts n (what must be liquidated to be safe again) and amt (what L liquidates if not enough).
+players: M, L, A
+constants: l, priceBTCinit, priceFLRinit, mfee, crf, nBackedAssets, cInit, cr, premium
+unknown_constants: priceBTC, priceFLR, n, amt
+infinitesimals: alpha, epsilon, pi, gas
+initial: priceBTC > 0
+initial: priceFLR > 0
+initial: priceBTCinit > 0
+initial: priceFLRinit > 0
+initial: premium >= 0.2
+initial: premium <= 0.5
+initial: cr > 1
+initial: cInit > 0
+initial: mfee > 0
+initial: crf > 0
+initial: epsilon > 0
+initial: alpha > 0
+initial: pi > 0
+initial: l > 0
+initial: gas > 0
+initial: alpha * l > 2.0 * gas
+initial: mfee > 0
+initial: amt >= 0
+initial: ( n >= 0 & ( n > 0 => amt < n ) )
+initial: n <= nBackedAssets
+initial: cInit * priceFLR >= cr * l * priceBTC
+initial: cInit * priceFLRinit >= cr * (nBackedAssets + l) * priceBTCinit
+initial: n * cr * priceBTC = cr * (nBackedAssets + l) * priceBTC - cInit * priceFLR
+initial: n * priceBTC * premium + (-mfee - 1.0) * l * priceBTC - crf * l * priceFLR <= 0
+honest_utility: M: alpha * l - 2.0 * gas, L: 0, A: mfee * l * priceBTCinit - epsilon
+
+start: M
+state: first = none  # M's move: npp or I
+
+honest move pp by M
+  pay M: alpha * l - 2.0 * gas, A: mfee * l * priceBTCinit - epsilon
+  end
+
+move npp by M
+  set first = npp
+  reveal priceBTC, priceFLR, n, amt
+  next L when liq: cInit * priceFLR < cr * (nBackedAssets + l) * priceBTC, A when nliq: cInit * priceFLR >= cr * (nBackedAssets + l) * priceBTC
+
+move I by M
+  set first = I
+  reveal priceBTC, priceFLR, n, amt
+  next L when liq: cInit * priceFLR < cr * (nBackedAssets + l) * priceBTC, A when nliq: cInit * priceFLR >= cr * (nBackedAssets + l) * priceBTC
+
+move le by L  # liquidates n
+  pay L: n * priceBTC * premium, A: -n * priceBTC * premium
+  next A
+
+move lne by L  # liquidates amt, less than n
+  pay L: amt * priceBTC * premium, A: -amt * priceBTC * premium
+  next A
+
+move I by A
+  if first = npp
+  pay M: (-mfee - 1.0) * l * priceBTC - crf * l * priceFLR - gas, A: mfee * l * priceBTC - l * (cr - 1.0) * priceBTC
+  end
+
+move pp by A
+  if first = npp
+  pay M: alpha * l - gas, A: mfee * l * priceBTC - epsilon - gas
+  end
+
+move burn by A
+  if first = npp
+  pay M: (-mfee - 1.0) * l * priceBTC - crf * l * priceFLR - gas, A: mfee * l * priceBTC - gas
+  end
+
+move I by A
+  if first = I
+  pay M: -crf * l * priceFLR - gas, A: -l * cr * priceBTC
+  end
+
+move npp by A
+  if first = I
+  pay M: -crf * l * priceFLR - gas, A: crf * l * priceFLR - gas
+  end
+
+move burn by A
+  if first = I
+  pay M: -crf * l * priceFLR - gas, A: -l * priceBTC - gas
+  end
