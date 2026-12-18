@@ -161,7 +161,7 @@ Each move starts with `move NAME by PLAYER, ...`, or `honest move ...` for a mov
 - `if CONDITION`: the move is possible only when the condition holds (several `if` lines must all hold); conditions use `=`, `!=`, `<`, `<=`, `>`, `>=`, `and`, `or`, `not`, `+`, `-`, `*`, `/` and parentheses,
 - `set NAME = value, ...`: changes the state (all values are computed from the state before the move),
 - `set if CONDITION then NAME = value, ... else NAME = value, ...`: changes the state depending on a condition over the state and the player who moves, such as `set if me = Ann then n = n + 2, done = yes else n = n + 1`; the `else` part can be left out, or be another `if` (`else if CONDITION then ...`), and only the values of the branch taken are computed,
-- `pay PLAYER: amount, ...`: adds the amount, an expression over constants, infinitesimals and numbers in the state (before the move), to the player's payoff,
+- `pay PLAYER: amount, ...`: adds the amount, an expression over constants, infinitesimals and numbers in the state (before the move), to the player's payoff (the player can be any expression that gives one, such as `prev(me)`),
 - `next PLAYER` (any expression that gives a player), `next PLAYER or end`, or `end`: after `next PLAYER or end`, the game ends if none of the moves of that player is possible (computed from the state after the move), and goes on with them otherwise.
   Instead of a player, `next` can name several in turn, `try PLAYER catch PLAYER` (where `catch` can be followed by `try` again, as in `next try Bob catch try Carol catch Ann`): the first of them who has a possible move moves next; if none has, it is the last one (or the end, with `or end`).
 
@@ -175,6 +175,23 @@ payoff:
 ```
 
 Its lines are `pay PLAYER: amount, ...` and `if CONDITION` with `pay` lines indented below it, where amounts and conditions are as in moves, except that `me` and `other` are not allowed (nobody moves at the end of the game).
+
+State can be indexed by players or numbers, declared on a `state:` line of its own with `for`:
+
+```
+state: contract[p] = null for p in players         # contract[A], contract[B], ...
+state: knows[p][q] = p = q for p, q in players     # each player knows their own secret
+state: slot[i] = 0 for i in 0..2                   # slot[0], slot[1], slot[2]
+```
+
+`for` takes one or more names, each followed by `in players` or `in N..M` (`for p in players, i in 0..2`), and each name is an index of the state once; the value can use them.
+Indexed state is read and set with an index that is any expression giving a player or a number, as in `if contract[me] = locked`, `set knows[next(me)][me] = yes` or `pay A: slot[round] * m`; `prev(PLAYER)` and `next(PLAYER)` give the player before and after one, in the order of `players:` and around the end.
+An index that is not one of those declared is an error.
+`set`, `pay` and `payoff:` lines can end with `for` too, which repeats the line for each value: `set contract[p] = expired for p in players`, `set if contract[p] = locked then contract[p] = expired for p in players`, `pay p: share[p] for p in players`, and in `payoff:`, `if contract[p] = unlocked for p in players` with `pay p: m, prev(p): -m` below it.
+As always, every copy is computed from the state before the move (in `payoff:`, from the state at the end).
+
+A move can have parameters, `move NAME(PARAM: values, ...) by PLAYER, ...`, where the values are `players`, `N..M`, or names (`move lock(t: 1..2, mark: none, some) by A`).
+It stands for a move for each combination of values, named after them (`lock_1_none`, `lock_1_some`, `lock_2_none`, ...), in which the parameters are those values: they can be used in the move's lines, and after `by`.
 
 In a move by several players, `me` is the player who moves, and in a game of two players, `other` is the other one.
 The tree has a node wherever a player moves: its branches are the moves of that player that are possible, in the order of the rules, and the payoff at a leaf is the sum of everything paid on the way, simplified.

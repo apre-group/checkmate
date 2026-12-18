@@ -75,7 +75,8 @@ export function highlightRules(text: string, errorLine: number): string {
     const span = (cls: string, s: string) => s ? `<span class="${cls}">${esc(s)}</span>` : '';
     const players = new Set<string>();
     for (const m of text.matchAll(/^players\s*:([^#\n]*)/gm)) m[1].split(',').forEach(p => players.add(p.trim()));
-    const WORDS = new Set(['and', 'or', 'not', 'me', 'other', 'yes', 'no', 'true', 'false', 'if', 'then', 'else', 'try', 'catch', 'when']);
+    const WORDS = new Set(['and', 'or', 'not', 'me', 'other', 'yes', 'no', 'true', 'false', 'if', 'then', 'else', 'try', 'catch', 'when', 'for', 'in',
+                           'prev', 'next', 'players']);
     const expression = (s: string) => s.split(/(\d+(?:\.\d+)?|[A-Za-z_]\w*)/).map((p, i) =>
         i % 2 === 0 ? esc(p) : /^\d/.test(p) ? span('h-num', p) : WORDS.has(p) ? span('h-key', p)
             : players.has(p) ? span('h-player', p) : span('h-const', p)).join('');
@@ -83,13 +84,13 @@ export function highlightRules(text: string, errorLine: number): string {
         const hash = line.indexOf('#');
         const code = hash < 0 ? line : line.slice(0, hash), comment = hash < 0 ? '' : line.slice(hash);
         let html;
-        const move = code.match(/^(honest\s+)?(move)(\s+)(\S*)(\s+)(by)(.*)$/);
+        const move = code.match(/^(honest\s+)?(move)(\s+)([^\s(]*)(\s*\(.*\))?(\s+)(by)(.*)$/);
         const clause = code.match(/^(\s+)(if|set|pay|next|end|reveal|when)\b(.*)$/);
         const header = code.match(/^([A-Za-z_]+)(\s*:\s*)(.*)$/);
         if (move) {
-            const [, honest = '', word, s1, name, s2, by, rest] = move;
+            const [, honest = '', word, s1, name, params = '', s2, by, rest] = move;
             html = span('h-key', honest.trim()) + esc(honest.slice(honest.trimEnd().length)) + span('h-key', word) + esc(s1) +
-                span('h-action', name) + esc(s2) + span('h-key', by) + expression(rest);
+                span('h-action', name) + expression(params) + esc(s2) + span('h-key', by) + expression(rest);
         } else if (clause) {
             // next PLAYER or end
             const orEnd = clause[2] === 'next' && clause[3].match(/^(.*?\s)(or)(\s+)(end)(\s*)$/);

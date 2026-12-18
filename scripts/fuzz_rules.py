@@ -4,6 +4,7 @@
 # Run from the repo root: scripts/fuzz_rules.py [--num N] [--seed S]
 
 import argparse
+import copy
 import itertools
 import json
 import os
@@ -51,7 +52,8 @@ def run(cmd, check_rc=True, timeout=None):
     return p
 
 
-# ---- expressions: ("num", Fraction), ("id", name), ("neg", e), ("not", e), ("bin", op, l, r) ----
+# ---- expressions: ("num", Fraction), ("id", name), ("neg", e), ("not", e), ("bin", op, l, r), indexed state
+# ("idx", name, [index, ...]), and ("call", "prev" or "next", player) ----
 
 PREC = {"or": 1, "and": 2, "=": 4, "!=": 4, "<": 4, "<=": 4, ">": 4, ">=": 4, "+": 5, "-": 5, "*": 6, "/": 6}
 
@@ -63,6 +65,10 @@ def show(e, rng, outer=0):
         text, prec = str(e[1]) if e[1].denominator == 1 else "%g" % float(e[1]), 9
     elif kind == "id":
         text, prec = e[1], 9
+    elif kind == "idx":
+        text, prec = e[1] + "".join("[%s]" % show(a, rng) for a in e[2]), 9
+    elif kind == "call":
+        text, prec = "%s(%s)" % (e[1], show(e[2], rng)), 9
     elif kind == "neg":
         # - applies to what follows directly: a name, a number, or parentheses
         text, prec = "-" + show(e[1], rng, 9), 9
@@ -81,6 +87,19 @@ def show(e, rng, outer=0):
 MAX_NUMBER = 2**64
 
 
+def text_of(v):
+    """A value as it shows in an index or a move name: A, 0, -1, yes."""
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, Fraction):
+        return str(v.numerator) if v.denominator == 1 else "%s/%s" % (v.numerator, v.denominator)
+    return v
+
+
+def key(e, env, line):
+    return e[1] + "".join("[%s]" % text_of(value(a, env, line)) for a in e[2])
+
+
 def value(e, env, line):
     """The value of a state expression: a bool, a Fraction, or a name. As in the compiler, and and or stop early,
     and a number larger than 2^64 is an error at `line`."""
@@ -89,6 +108,12 @@ def value(e, env, line):
         return e[1]
     if kind == "id":
         return env[e[1]]
+    if kind == "idx":
+        return env[key(e, env, line)]
+    if kind == "call":
+        players = env["players"]
+        i = players.index(value(e[2], env, line))
+        return players[(i + (1 if e[1] == "next" else -1)) % len(players)]
     if kind == "neg":
         return -value(e[1], env, line)
     if kind == "not":
@@ -115,6 +140,8 @@ def amount(e, env, point):
         return e[1]
     if kind == "id":
         return point[e[1]] if e[1] in point else env[e[1]]
+    if kind == "idx":
+        return env[key(e, env, 0)]
     if kind == "neg":
         return -amount(e[1], env, point)
     op, l, r = e[1], amount(e[2], env, point), amount(e[3], env, point)
@@ -136,6 +163,8 @@ class Move:
         # a condition node after the move: the unknowns after reveal (and its line), and the cases (when), written as
         # blocks or on one line (next PLAYER when CONDITION, ...)
         self.reveals, self.reveal_line, self.cases, self.one_line = [], 0, [], False
+        # parameters: (name, domain as written, [(value as written, value), ...]); bind: their values in an instance
+        self.params, self.bind = [], {}
 
 
 class Case:
@@ -168,25 +197,65 @@ def gen_rules(rng):
         state["ph"] = ("id", rng.choice(phases))
     if clock:
         state["t"] = ("num", Fraction(0))
+    # a player in the state, so that indices can depend on the state
+    if rng.random() < 0.4:
+        state["pl"] = ("id", rng.choice(players))
+    # indexed state, as (declaration, its entries): numbers by player, yes/no by two players, numbers by number
+    indexed = {}
+    if rng.random() < 0.4:
+        k = rng.randint(0, 2)
+        indexed["cnt"] = ("cnt[p] = %d for p in players" % k, {"cnt[%s]" % p: Fraction(k) for p in players})
+    if rng.random() < 0.3:
+        indexed["seen"] = ("seen[p][q] = p = q for p, q in players",
+                           {"seen[%s][%s]" % (p, q): p == q for p in players for q in players})
+    lo, hi = rng.randint(-1, 0), rng.randint(1, 2)
+    if rng.random() < 0.3:
+        indexed["slot"] = ("slot[i] = i + 1 for i in %d..%d" % (lo, hi),
+                           {"slot[%d]" % i: Fraction(i + 1) for i in range(lo, hi + 1)})
+    # the parameters of the move being made: numbers (in lo..hi), players, and yes/no
+    scope = {"nums": [], "players": [], "bools": []}
 
-    def num_expr(d):
+    def player_expr(in_move, d=1):
+        options = players + scope["players"] * 2 + (["me"] * 2 if in_move else []) + (["other"] if in_move and two else []) + \
+            (["pl"] * 2 if "pl" in state else [])
+        if d > 0 and rng.random() < 0.3:
+            return ("call", rng.choice(["prev", "next"]), player_expr(in_move, d - 1))
+        return ("id", rng.choice(options))
+
+    def num_leaf(in_move):
+        r = rng.random()
+        if r < 0.15 and "cnt" in indexed:
+            return ("idx", "cnt", [player_expr(in_move)])
+        if r < 0.25 and "slot" in indexed:
+            return ("idx", "slot", [("id", rng.choice(scope["nums"])) if scope["nums"] and rng.random() < 0.5
+                                    else ("num", Fraction(rng.randint(0, hi)))])
+        if r < 0.35 and scope["nums"]:
+            return ("id", rng.choice(scope["nums"]))
+        return ("id", rng.choice(ints)) if ints and rng.random() < 0.6 else ("num", Fraction(rng.randint(0, 4)))
+
+    def num_expr(d, in_move=True):
         if d <= 0 or rng.random() < 0.5:
-            return ("id", rng.choice(ints)) if ints and rng.random() < 0.6 else ("num", Fraction(rng.randint(0, 4)))
+            return num_leaf(in_move)
         if rng.random() < 0.1:
-            return ("neg", num_expr(d - 1))
-        return ("bin", rng.choice(["+", "-", "*"]), num_expr(d - 1), num_expr(d - 1))
+            return ("neg", num_expr(d - 1, in_move))
+        return ("bin", rng.choice(["+", "-", "*"]), num_expr(d - 1, in_move), num_expr(d - 1, in_move))
 
     def bool_expr(d, in_move):
-        options = ["lit", "cmp"] + (["var"] * 2 if bools else []) + (["phase"] if phases else []) + (["me"] if in_move else [])
+        options = ["lit", "cmp"] + (["var"] * 2 if bools or scope["bools"] else []) + (["phase"] if phases else []) + \
+            (["me"] if in_move else []) + (["seen"] if "seen" in indexed else []) + (["who"] if scope["players"] else [])
         if d > 0:
             options += ["not", "and", "or"]
         kind = rng.choice(options)
         if kind == "lit":
             return ("id", rng.choice(["yes", "no"]))
         if kind == "var":
-            return ("id", rng.choice(bools))
+            return ("id", rng.choice(bools + scope["bools"]))
+        if kind == "seen":
+            return ("idx", "seen", [player_expr(in_move), player_expr(in_move)])
+        if kind == "who":
+            return ("bin", rng.choice(["=", "!="]), ("id", rng.choice(scope["players"])), player_expr(in_move))
         if kind == "cmp":
-            return ("bin", rng.choice(["<", "<=", ">", ">=", "=", "!="]), num_expr(1), num_expr(1))
+            return ("bin", rng.choice(["<", "<=", ">", ">=", "=", "!="]), num_expr(1, in_move), num_expr(1, in_move))
         if kind == "phase":
             return ("bin", rng.choice(["=", "!="]), ("id", "ph"), ("id", rng.choice(phases)))
         if kind == "me":
@@ -195,9 +264,20 @@ def gen_rules(rng):
             return ("not", bool_expr(d - 1, in_move))
         return ("bin", kind, bool_expr(d - 1, in_move), bool_expr(d - 1, in_move))
 
-    pool = bools + ints + (["ph"] if phases else [])
+    pool = bools + ints + (["ph"] if phases else []) + (["pl"] if "pl" in state else []) + list(indexed)
 
     def assignment(v):
+        # (often indexed by the player in the state, which the same set line may change: the index is from the state
+        # before the move)
+        index = lambda: ("id", "pl") if "pl" in state and rng.random() < 0.5 else player_expr(True)
+        if v == "cnt":
+            return (("idx", "cnt", [index()]), num_expr(1))
+        if v == "seen":
+            return (("idx", "seen", [index(), player_expr(True)]), bool_expr(1, True))
+        if v == "pl":
+            return ("pl", player_expr(True))
+        if v == "slot":
+            return (("idx", "slot", [("num", Fraction(rng.randint(lo, hi)))]), num_expr(1))
         return (v, ("id", rng.choice(phases)) if v == "ph" else bool_expr(1, True) if v in bools else num_expr(1))
 
     # set if ... then ... [else ...], where else can be followed by an if again
@@ -208,7 +288,33 @@ def gen_rules(rng):
         return ("if", bool_expr(1, True), [assignment(v) for v in rng.sample(pool, rng.randint(1, len(pool)))], rest)
 
     def next_players():
-        return [("id", rng.choice(players + ["me"] + (["other"] if two else []))) for _ in range(rng.choice([1, 1, 1, 2, 2, 3]))]
+        return [player_expr(True) for _ in range(rng.choice([1, 1, 1, 2, 2, 3]))]
+
+    def payee(in_move=True):
+        return player_expr(in_move) if rng.random() < 0.3 else rng.choice(players + (["me"] + (["other"] if two else []) if in_move else []))
+
+    # what goes after for: the name v, over the players or (for slot) numbers; v is in scope while `make` runs
+    def with_for(make, numbers=False):
+        kind = "nums" if numbers else "players"
+        values = [(str(i), Fraction(i)) for i in range(lo, hi + 1)] if numbers else [(p, p) for p in players]
+        scope[kind].append("v")
+        made = make()
+        scope[kind].remove("v")
+        return ("v", "%d..%d" % (lo, hi) if numbers else "players", values), made
+
+    # set ... for v in DOMAIN
+    def for_line():
+        if "slot" in indexed and rng.random() < 0.3:
+            spec, inner = with_for(lambda: ("assign", [(("idx", "slot", [("id", "v")]), num_expr(1))]), True)
+        else:
+            spec, inner = with_for(lambda: if_line(1) if rng.random() < 0.4 else
+                                   ("assign", [assignment(t) for t in rng.sample(pool, rng.randint(1, len(pool)))]))
+        return ("for",) + spec + (inner,)
+
+    # pay ... for v in DOMAIN
+    def for_pays(in_move=True):
+        spec, pays = with_for(lambda: [(payee(in_move), pay_expr(rng.randint(0, 2), in_move)) for _ in range(rng.randint(1, 2))])
+        return ("for",) + spec + (pays,)
 
     # conditions that exclude each other and cover all cases, as CheckMate's validation wants them
     def partition():
@@ -248,44 +354,63 @@ def gen_rules(rng):
                 c.next, c.or_end = next_players(), rng.random() < 0.5
             if not m.one_line:
                 if pool and rng.random() < 0.4:
-                    c.sets.append(if_line(1) if rng.random() < 0.5 else
+                    c.sets.append(if_line(1) if rng.random() < 0.4 else for_line() if indexed and rng.random() < 0.3 else
                                   ("assign", [assignment(v) for v in rng.sample(pool, rng.randint(1, len(pool)))]))
                 for _ in range(rng.choice([0, 0, 1, 2])):
-                    c.pays.append((rng.choice(players + ["me"] + (["other"] if two else [])), pay_expr(rng.randint(0, 2))))
+                    c.pays.append((payee(), pay_expr(rng.randint(0, 2))) if rng.random() < 0.85 else for_pays())
             m.cases.append(c)
         m.end, m.next, m.or_end = False, [], False
 
-    def pay_expr(d):
+    def pay_expr(d, in_move=True):
         if d <= 0 or rng.random() < 0.35:
             r = rng.random()
             if r < 0.5:
                 return ("id", rng.choice(constants + infinitesimals + unknowns))
             if r < 0.65 and ints:
                 return ("id", rng.choice(ints))
+            if r < 0.75:
+                return num_leaf(in_move)
             return ("num", Fraction(rng.choice([0, 1, 2, 3, 10])) / rng.choice([1, 1, 2, 4, 5]))
         r = rng.random()
         if r < 0.1:
-            return ("neg", pay_expr(d - 1))
+            return ("neg", pay_expr(d - 1, in_move))
         if r < 0.2:
-            return ("bin", "/", pay_expr(d - 1), ("num", Fraction(rng.choice([1, 2, 4, 5, 8]))))
+            return ("bin", "/", pay_expr(d - 1, in_move), ("num", Fraction(rng.choice([1, 2, 4, 5, 8]))))
         if r < 0.35:
             # products of constants (CheckMate does not multiply infinitesimals with each other)
             factor = ("id", rng.choice(constants)) if rng.random() < 0.6 else ("num", Fraction(rng.randint(-3, 3)))
-            return ("bin", "*", factor, pay_expr(d - 1)) if rng.random() < 0.5 else ("bin", "*", pay_expr(d - 1), factor)
-        return ("bin", rng.choice(["+", "-"]), pay_expr(d - 1), pay_expr(d - 1))
+            return ("bin", "*", factor, pay_expr(d - 1, in_move)) if rng.random() < 0.5 else ("bin", "*", pay_expr(d - 1, in_move), factor)
+        return ("bin", rng.choice(["+", "-"]), pay_expr(d - 1, in_move), pay_expr(d - 1, in_move))
 
     moves = []
     for _ in range(rng.randint(2, 6)):
         who = rng.sample(players, rng.randint(1, len(players)))
         m = Move(rng.choice(["go", "stop", "up", "down", "wait", "left", "right", "pass", "take", "fold"]), who, rng.random() < 0.75,
                  rng.choice(["", "", "", "the %s move" % rng.choice(["first", "last", "odd"]), "a < b & c"]))
+        # parameters, in scope while the move is made
+        scope.update(nums=[], players=[], bools=[])
+        if rng.random() < 0.3:
+            for name in rng.sample(["k", "q", "f"], rng.randint(1, 2)):
+                if name == "k":
+                    a = rng.randint(lo, hi - 1)
+                    m.params.append(("k", "%d..%d" % (a, a + 1), [(str(i), Fraction(i)) for i in (a, a + 1)]))
+                    scope["nums"].append("k")
+                elif name == "q":
+                    m.params.append(("q", "players", [(p, p) for p in players]))
+                    scope["players"].append("q")
+                    if rng.random() < 0.3:
+                        m.players = ["q"]
+                else:
+                    words = rng.choice([["yes", "no"], ["true", "false"], ["no"]])
+                    m.params.append(("f", ", ".join(words), [(w, w in ("yes", "true")) for w in words]))
+                    scope["bools"].append("f")
         m.end = rng.random() < 0.35
         for _ in range(rng.choice([0, 0, 1, 1, 2])):
             m.conditions.append(bool_expr(rng.randint(0, 2), True))
         if clock:
             m.conditions.append(("bin", "<", ("id", "t"), ("num", Fraction(limit))) if not m.end or rng.random() < 0.3
                                 else ("bin", ">=", ("id", "t"), ("num", Fraction(rng.randint(0, limit)))))
-        targets = rng.sample(bools + ints + (["ph"] if phases else []), rng.randint(0, len(bools) + len(ints) + bool(phases)))
+        targets = rng.sample(pool, rng.randint(0, len(pool)))
         assignments = [assignment(v) for v in targets]
         if clock and not m.end:
             assignments.append(("t", ("bin", "+", ("id", "t"), ("num", Fraction(1)))))
@@ -295,14 +420,17 @@ def gen_rules(rng):
         if pool:
             for _ in range(rng.choice([0, 1, 1, 2])):
                 m.sets.append(if_line(2))
+            if indexed and rng.random() < 0.4:
+                m.sets.append(for_line())
         rng.shuffle(m.sets)
         for _ in range(rng.choice([0, 1, 1, 2, 3])):
-            m.pays.append((rng.choice(players + ["me"] + (["other"] if two else [])), pay_expr(rng.randint(0, 3))))
+            m.pays.append((payee(), pay_expr(rng.randint(0, 3))) if rng.random() < 0.85 else for_pays())
         if not m.end:
             m.next, m.or_end = next_players(), rng.random() < 0.5
         if unknowns and rng.random() < 0.35:
             condition_node(m)
         moves.append(m)
+    scope.update(nums=[], players=[], bools=[])
     # usually a way to end the game for every player, so that most games end
     if rng.random() < 0.85:
         m = Move("quit", list(players), rng.random() < 0.6, "")
@@ -312,12 +440,20 @@ def gen_rules(rng):
             m.conditions.append(("bin", "<", ("id", "t"), ("num", Fraction(limit))))
         moves.append(m)
     rng.shuffle(moves)
-    # payoff: [condition or None, [(player, amount), ...], line of the condition], added at every leaf
+    # payoff: [condition or None, [(player, amount), or a pay line with for, ...], line of the condition, for after if or
+    # None], added at every leaf
     payoff = []
     if rng.random() < 0.5:
         for _ in range(rng.randint(1, 4)):
-            payoff.append([bool_expr(rng.randint(0, 2), False) if rng.random() < 0.7 else None,
-                           [(rng.choice(players), pay_expr(rng.randint(0, 2))) for _ in range(rng.randint(1, 2))], 0])
+            rule = lambda: [bool_expr(rng.randint(0, 2), False) if rng.random() < 0.7 else None,
+                            [(payee(False), pay_expr(rng.randint(0, 2), False)) if rng.random() < 0.8 else for_pays(False)
+                             for _ in range(rng.randint(1, 2))], 0, None]
+            if rng.random() < 0.25:
+                spec, made = with_for(lambda: [bool_expr(rng.randint(0, 2), False),
+                                               [(payee(False), pay_expr(rng.randint(0, 2), False)) for _ in range(rng.randint(1, 2))]])
+                payoff.append(made + [0, spec])
+            else:
+                payoff.append(rule())
     # the compiler takes a name compared with that is never assigned for a misspelling, so compare with assigned ones
     if phases:
         def phases_set(line):
@@ -325,6 +461,8 @@ def gen_rules(rng):
                 return set()
             if line[0] == "assign":
                 return {e[1] for v, e in line[1] if v == "ph"}
+            if line[0] == "for":
+                return phases_set(line[4])
             return {e[1] for v, e in line[2] if v == "ph"} | phases_set(line[3])
         assigned = {state["ph"][1]} | {p for m in moves for t in [m] + m.cases for line in t.sets for p in phases_set(line)}
 
@@ -340,6 +478,8 @@ def gen_rules(rng):
                 return None
             if line[0] == "assign":
                 return ("assign", [(v, known(e)) for v, e in line[1]])
+            if line[0] == "for":
+                return line[:4] + (known_line(line[4]),)
             return ("if", known(line[1]), [(v, known(e)) for v, e in line[2]], known_line(line[3]))
         for m in moves:
             m.conditions = [known(c) for c in m.conditions]
@@ -348,17 +488,33 @@ def gen_rules(rng):
         for rule in payoff:
             if rule[0] is not None:
                 rule[0] = known(rule[0])
-    return {"payoff": payoff, "players": players, "constants": constants, "infinitesimals": infinitesimals, "state": state,
+    return {"indexed": indexed, "payoff": payoff, "players": players, "constants": constants, "infinitesimals": infinitesimals, "state": state,
             "unknown_constants": unknown_constants, "unknown_infinitesimals": unknown_infinitesimals, "unknowns": unknowns,
             "start": rng.choice(players), "moves": moves, "initial": [c + " > 0" for c in constants if rng.random() < 0.5]}
 
 
 def show_set(line, rng):
-    assignments = lambda pairs: ", ".join("%s = %s" % (v, show(e, rng)) for v, e in pairs)
+    # (indexed state set without parentheses around it)
+    target = lambda v: v if isinstance(v, str) else v[1] + "".join("[%s]" % show(a, rng) for a in v[2])
+    assignments = lambda pairs: ", ".join("%s = %s" % (target(v), show(e, rng)) for v, e in pairs)
     if line[0] == "assign":
         return assignments(line[1])
+    if line[0] == "for":
+        return "%s for %s in %s" % (show_set(line[4], rng), line[1], line[2])
     return "if %s then %s%s" % (show(line[1], rng), assignments(line[2]),
                                 " else " + show_set(line[3], rng) if line[3] else "")
+
+
+def show_who(who, rng):
+    return who if isinstance(who, str) else show(who, rng)
+
+
+def show_pays(pays, rng):
+    """Pay lines: pairs (player, amount) on one line, or with for on lines of their own."""
+    plain = [p for p in pays if p[0] != "for"]
+    lines = [", ".join("%s: %s" % (show_who(who, rng), show(e, rng)) for who, e in plain)] if plain else []
+    return lines + ["%s for %s in %s" % (", ".join("%s: %s" % (show_who(who, rng), show(e, rng)) for who, e in p[4]), p[1], p[2])
+                    for p in pays if p[0] == "for"]
 
 
 def show_next(t, rng):
@@ -383,19 +539,22 @@ def write_rules(r, rng):
     r["start_line"] = len(lines)
     if r["state"]:
         lines.append("state: " + ", ".join("%s = %s" % (k, show(v, rng)) for k, v in r["state"].items()))
+    for declaration, _ in r["indexed"].values():
+        lines.append("state: " + declaration)
     if r["payoff"]:
         lines.append("payoff:" + ("  # at the end" if rng.random() < 0.3 else ""))
         for rule in r["payoff"]:
-            pays = ", ".join("%s: %s" % (who, show(e, rng)) for who, e in rule[1])
+            pays = show_pays(rule[1], rng)
             if rule[0] is None:
-                lines.append("  pay " + pays)
+                lines += ["  pay " + p for p in pays]
             else:
-                lines.append("  if " + show(rule[0], rng))
+                lines.append("  if " + show(rule[0], rng) + (" for %s in %s" % rule[3][:2] if rule[3] else ""))
                 rule[2] = len(lines)
-                lines.append("    pay " + pays)
+                lines += ["    pay " + p for p in pays]
     for m in r["moves"]:
         lines.append("")
-        lines.append("%smove %s by %s%s" % ("honest " if m.honest else "", m.name, ", ".join(m.players),
+        params = "(%s)" % ", ".join("%s: %s" % (name, domain) for name, domain, _ in m.params) if m.params else ""
+        lines.append("%smove %s%s by %s%s" % ("honest " if m.honest else "", m.name, params, ", ".join(m.players),
                                           "  # " + m.description if m.description else ""))
         m.line = len(lines)
         m.condition_lines = []
@@ -406,8 +565,7 @@ def write_rules(r, rng):
         for line in m.sets:
             lines.append("  set " + show_set(line, rng))
             m.set_lines.append(len(lines))
-        for who, e in m.pays:
-            lines.append("  pay %s: %s" % (who, show(e, rng)))
+        lines += ["  pay " + p for p in show_pays(m.pays, rng)]
         if m.reveals:
             lines.append("  reveal " + ", ".join(m.reveals))
             m.reveal_line = len(lines)
@@ -424,8 +582,7 @@ def write_rules(r, rng):
                 for line in c.sets:
                     lines.append("    set " + show_set(line, rng))
                     c.set_lines.append(len(lines))
-                for who, e in c.pays:
-                    lines.append("    pay %s: %s" % (who, show(e, rng)))
+                lines += ["    pay " + p for p in show_pays(c.pays, rng)]
                 lines.append("    end" if c.end else "    next " + show_next(c, rng))
                 c.next_line = len(lines)
         else:
@@ -459,8 +616,19 @@ def play_out(r, point, cpoints):
     # payoffs are computed at `point`, and at points where one unknown differs, to see which unknowns they use
     points = [point] + [dict(point, **{u: point[u] + Fraction(random.Random(u).randint(1, 999), 7)}) for u in r["unknowns"]]
 
+    # a move for each combination of the values of its parameters, named after them, with the values bound
+    moves = []
+    for m in r["moves"]:
+        for values in itertools.product(*[vs for _, _, vs in m.params]):
+            i = copy.copy(m)
+            i.bind = {name: v for (name, _, _), (_, v) in zip(m.params, values)}
+            i.name = "_".join([m.name] + [text for text, _ in values])
+            i.players = [i.bind.get(p, p) for p in m.players]
+            moves.append(i)
+
     def env_of(state, turn):
         env = dict(state)
+        env["players"] = players
         env.update({"yes": True, "no": False, "true": True, "false": False, "me": turn})
         env.update({p: p for p in players})
         env.update({p: p for p in ["p0", "p1", "p2"]})
@@ -470,8 +638,8 @@ def play_out(r, point, cpoints):
 
     def possible_at(turn, state):
         env = env_of(state, turn)
-        return [m for m in r["moves"] if turn in m.players and
-                all(value(c, env, line) for c, line in zip(m.conditions, m.condition_lines))]
+        return [m for m in moves if turn in m.players and
+                all(value(c, dict(env, **m.bind), line) for c, line in zip(m.conditions, m.condition_lines))]
 
     def play(turn, state, payoffs, history, line, honest, revealed):
         """The node, and the honest histories from it (if honest)."""
@@ -490,22 +658,37 @@ def play_out(r, point, cpoints):
             raise Expected("but none of their possible moves", line)
 
         # set and pay lines of a move or a case, all from the state before the move
-        def update(new_state, line, number):
-            if line[0] == "assign":
+        def update(new_state, line, number, scope=None):
+            at = scope or env
+            if line[0] == "for":
+                for _, v in line[3]:
+                    update(new_state, line[4], number, dict(at, **{line[1]: v}))
+            elif line[0] == "assign":
                 for v, e in line[1]:
-                    new_state[v] = value(e, env, number)
-            elif value(line[1], env, number):
-                update(new_state, ("assign", line[2]), number)
+                    new_state[v if isinstance(v, str) else key(v, at, number)] = value(e, at, number)
+            elif value(line[1], at, number):
+                update(new_state, ("assign", line[2]), number, at)
             elif line[3]:
-                update(new_state, line[3], number)
+                update(new_state, line[3], number, at)
 
         def pay(new_payoffs, pays):
-            for who, e in pays:
-                i = players.index(env[who] if who in ("me", "other") else who)
-                new_payoffs[i] = [v + amount(e, env, pt) for v, pt in zip(new_payoffs[i], points)]
+            pay_at(new_payoffs, pays, env)
+
+        def pay_at(new_payoffs, pays, at):
+            for p in pays:
+                if p[0] == "for":
+                    for _, v in p[3]:
+                        pay_at(new_payoffs, p[4], dict(at, **{p[1]: v}))
+                    continue
+                who, e = p
+                i = players.index(at[who] if who in ("me", "other") else who if isinstance(who, str) else value(who, at, 0))
+                new_payoffs[i] = [v + amount(e, at, pt) for v, pt in zip(new_payoffs[i], points)]
 
         children, histories = [], []
+        outer = env
         for m in possible:
+            # (the parameters of the move are in scope in all its lines)
+            env = dict(outer, **m.bind)
             new_state, new_payoffs = dict(state), list(payoffs)
             for line, number in zip(m.sets, m.set_lines):
                 update(new_state, line, number)
@@ -517,7 +700,7 @@ def play_out(r, point, cpoints):
                 # next try ... catch ...: the first player with a possible move, or else the last one
                 nxt = None
                 for e in [] if t.end else t.next:
-                    nxt = value(e, env_of(state, turn), t.next_line)
+                    nxt = value(e, dict(env_of(state, turn), **m.bind), t.next_line)
                     if possible_at(nxt, state):
                         break
                 # next ... or end: the game ends if the next player has no possible move
@@ -528,11 +711,10 @@ def play_out(r, point, cpoints):
                     # payoff:, from the state at the end
                     payoffs = list(payoffs)
                     end = env_of(state, None)
-                    for condition, pays, number in r["payoff"]:
-                        if condition is None or value(condition, end, number):
-                            for who, e in pays:
-                                i = players.index(who)
-                                payoffs[i] = [v + amount(e, end, pt) for v, pt in zip(payoffs[i], points)]
+                    for condition, pays, number, spec in r["payoff"]:
+                        for at in [dict(end, **{spec[0]: v}) for _, v in spec[2]] if spec else [end]:
+                            if condition is None or value(condition, at, number):
+                                pay_at(payoffs, pays, at)
                     for values in payoffs:
                         for k, u in enumerate(r["unknowns"]):
                             if u not in revealed and values[k + 1] != values[0]:
@@ -589,6 +771,8 @@ def play_out(r, point, cpoints):
         return {"player": turn, "children": children}, histories
 
     state = {k: value(e, env_of({}, None), 0) for k, e in r["state"].items()}
+    for _, entries in r["indexed"].values():
+        state.update(entries)
     tree, histories = play(r["start"], state, [[Fraction(0)] * len(points) for _ in players], [], r["start_line"], True,
                            set())
     return tree, histories
@@ -603,6 +787,10 @@ def names_in(e):
         return names_in(e[1])
     if e[0] == "num":
         return []
+    if e[0] == "idx":
+        return [n for a in e[2] for n in names_in(a)]
+    if e[0] == "call":
+        return names_in(e[2])
     return names_in(e[2]) + names_in(e[3])
 
 

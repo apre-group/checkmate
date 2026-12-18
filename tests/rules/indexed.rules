@@ -1,0 +1,38 @@
+# indexed state and moves with parameters: a chain of contracts from A over I to B, each locked with a time out
+players: A, I, B
+constants: m
+infinitesimals: eps
+start: A
+
+state: contract[p] = null for p in players
+state: timeout[p] = 0 for p in players
+# does p know q's secret? (everyone knows their own; all contracts are locked with B's)
+state: knows[p][q] = p = q for p, q in players
+
+payoff:
+  if contract[I] = unlocked
+    pay I: m, A: -m
+  if contract[B] = unlocked
+    pay B: m, I: -m
+  if contract[B] = expired
+    pay I: -eps
+
+# the contract to the next player, expiring at time t
+honest move lock(t: 1..2) by A, I
+  if contract[next(me)] = null and (me = A or t < timeout[me])
+  set contract[next(me)] = locked, timeout[next(me)] = t + 1
+  next next(me)
+
+move skip by A, I
+  if contract[next(me)] = null
+  end
+
+honest move unlock by I, B
+  if contract[me] = locked and knows[me][B]
+  set contract[me] = unlocked, knows[prev(me)][B] = yes
+  next prev(me) or end
+
+move wait by I, B
+  if contract[me] = locked
+  set contract[me] = expired
+  end

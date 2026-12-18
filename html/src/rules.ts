@@ -27,13 +27,19 @@ type Expr =
     | { k: 'num', v: Rational }
     | { k: 'id', name: string }
     | { k: 'neg' | 'not', e: Expr }
-    | { k: 'bin', op: string, l: Expr, r: Expr };
+    | { k: 'bin', op: string, l: Expr, r: Expr }
+    | { k: 'index', name: string, args: Expr[] }  // state indexed by players or numbers: NAME[index]...
+    | { k: 'call', f: 'prev' | 'next', e: Expr };  // the player before or after a player, in the order of players:
 
-const KEYWORDS = new Set(['yes', 'no', 'true', 'false', 'me', 'other', 'and', 'or', 'not', 'if', 'then', 'else', 'try', 'catch', 'when']);
+// words that cannot be names
+const OPERATORS = ['and', 'or', 'not', 'if', 'then', 'else', 'try', 'catch', 'when', 'for', 'in'];
+const KEYWORDS = new Set(['yes', 'no', 'true', 'false', 'me', 'other', ...OPERATORS]);
+// and names that cannot be given to the state or to parameters
+const RESERVED = new Set([...KEYWORDS, 'prev', 'next', 'players', 'end']);
 
 function parseExpr(text: string, line: number): Expr {
     const tokens: string[] = [];
-    const re = /\s*(?:(\d+(?:\.\d+)?)|([A-Za-z_]\w*)|(<=|>=|!=|[-+*/()=<>]))/y;
+    const re = /\s*(?:(\d+(?:\.\d+)?)|([A-Za-z_]\w*)|(<=|>=|!=|[-+*/()=<>\[\]]))/y;
     let pos = 0;
     while (pos < text.length) {
         if (!text.slice(pos).trim()) break;
@@ -66,7 +72,22 @@ function parseExpr(text: string, line: number): Expr {
         }
         if (t === '-') return { k: 'neg', e: primary() };
         if (/^\d/.test(t)) return { k: 'num', v: Rational.parse(t) };
-        if (/^[A-Za-z_]/.test(t) && !['and', 'or', 'not', 'if', 'then', 'else', 'try', 'catch', 'when'].includes(t)) return { k: 'id', name: t };
+        if (/^[A-Za-z_]/.test(t) && !OPERATORS.includes(t)) {
+            if ((t === 'prev' || t === 'next') && peek() === '(') {
+                i++;
+                const e = or();
+                if (tokens[i++] !== ')') fail('")"');
+                return { k: 'call', f: t, e };
+            }
+            if (peek() !== '[') return { k: 'id', name: t };
+            const args: Expr[] = [];
+            while (peek() === '[') {
+                i++;
+                args.push(or());
+                if (tokens[i++] !== ']') fail('"]"');
+            }
+            return { k: 'index', name: t, args };
+        }
         i--;
         return fail('a value');
     };
@@ -84,12 +105,34 @@ function parseExpr(text: string, line: number): Expr {
     return e;
 }
 
+// the names in e, but not in indexed state (see indexed)
 function names(e: Expr | null, out: string[] = []): string[] {
     if (!e) return out;
     if (e.k === 'id') out.push(e.name);
-    else if (e.k === 'neg' || e.k === 'not') names(e.e, out);
+    else if (e.k === 'neg' || e.k === 'not' || e.k === 'call') names(e.e, out);
     else if (e.k === 'bin') { names(e.l, out); names(e.r, out); }
     return out;
+}
+
+// the indexed state in e, in its indices too
+function indexed(e: Expr | null, out: { name: string, args: Expr[] }[] = []): { name: string, args: Expr[] }[] {
+    if (!e) return out;
+    if (e.k === 'index') { out.push(e); for (const a of e.args) indexed(a, out); }
+    else if (e.k === 'neg' || e.k === 'not' || e.k === 'call') indexed(e.e, out);
+    else if (e.k === 'bin') { indexed(e.l, out); indexed(e.r, out); }
+    return out;
+}
+
+// e with names replaced (by the values of a for, or the parameters of a move)
+function subst(e: Expr, env: Map<string, Expr>): Expr {
+    switch (e.k) {
+        case 'num': return e;
+        case 'id': return env.get(e.name) ?? e;
+        case 'neg': case 'not': return { k: e.k, e: subst(e.e, env) };
+        case 'call': return { k: 'call', f: e.f, e: subst(e.e, env) };
+        case 'bin': return { k: 'bin', op: e.op, l: subst(e.l, env), r: subst(e.r, env) };
+        case 'index': return { k: 'index', name: e.name, args: e.args.map(a => subst(a, env)) };
+    }
 }
 
 // ---- parsing --------------------------------------------------------------------
@@ -99,18 +142,21 @@ interface Clause<T> { value: T; line: number }
 // what a set line does: NAME = value, ..., or if CONDITION then NAME = value, ... [else ...], where else is followed by
 // assignments or another if
 type Update =
-    | { k: 'set', name: string, e: Expr, line: number }
-    | { k: 'if', cond: Expr, yes: Update[], no: Update[], line: number };
+    | { k: 'set', name: string, args: Expr[], e: Expr, line: number }
+    | { k: 'if', cond: Expr, yes: Update[], no: Update[], line: number }
+    | { k: 'for', fors: For, body: Update[], line: number };  // set ... for v in DOMAIN (check() expands it)
 
 // the updates and their conditions, all of them, in nested ifs too
 function* allUpdates(us: Update[]): Generator<Update> {
     for (const u of us) {
         yield u;
         if (u.k === 'if') { yield* allUpdates(u.yes); yield* allUpdates(u.no); }
+        if (u.k === 'for') yield* allUpdates(u.body);
     }
 }
 
-type Pay = Clause<{ who: string, e: Expr }>;
+// pay ... for v in DOMAIN gives pays with fors (check() expands them)
+type Pay = Clause<{ who: Expr, e: Expr, fors?: For }>;
 
 // what a move does, or a case of it: it changes the state, pays, and says who moves next
 interface Tail {
@@ -131,8 +177,14 @@ interface Case extends Tail {
     description: string;
 }
 
+// the values of a parameter of a move, or of a variable after for: the players, the numbers from N to M, or names
+type Domain = { k: 'players' } | { k: 'range', lo: number, hi: number } | { k: 'list', values: string[] };
+// for v, ... in DOMAIN, ...
+type For = { vars: string[], domain: Domain }[];
+
 interface Move extends Tail {
     name: string;
+    params: { name: string, domain: Domain }[];
     players: string[];
     honest: boolean;
     description: string;
@@ -150,9 +202,14 @@ interface Rules {
     unknown: Set<string>;  // those of them that are unknown until revealed
     start: Clause<string>;
     state: Map<string, Clause<Expr>>;
+    // state indexed by players or numbers: NAME[v]... = value for v, ... in DOMAIN, ...; check() adds its entries to
+    // state, as NAME[A][0] and so on
+    indexedState: { name: string, vars: string[], fors: { vars: string[], domain: Domain }[], e: Expr, line: number }[];
+    arity: Map<string, number>;
+    values: Set<string>;  // names that are values of parameters
     moves: Move[];
     // payoff: pay lines, and if CONDITION with pay lines below it, added at every leaf from the state at the end
-    payoff: { cond: Clause<Expr> | null, pays: Pay[] }[];
+    payoff: { cond: Clause<Expr> | null, pays: Pay[], fors?: For }[];
     payoffLine: number;
 }
 
@@ -162,7 +219,8 @@ function splitTop(text: string) { return text.split(',').map(s => s.trim()); }
 
 function parseRules(source: string): Rules {
     const rules: Rules = { header: [], players: [], symbols: new Set(), unknown: new Set(), start: { value: '', line: 0 },
-                           state: new Map(), moves: [], payoff: [], payoffLine: 0 };
+                           state: new Map(), indexedState: [], arity: new Map(), values: new Set(), moves: [], payoff: [],
+                           payoffLine: 0 };
     let move: Move | null = null;
     // in the payoff: section: the if whose pay lines are indented below it
     let inPayoff = false, payoffIf: { indent: number, rule: Rules['payoff'][number] } | null = null;
@@ -184,7 +242,8 @@ function parseRules(source: string): Rules {
             }
             payoffIf = null;
             if (word === 'if') {
-                const rule = { cond: { value: parseExpr(rest, line), line }, pays: [] };
+                const f = splitFor(rest, line);
+                const rule = { cond: { value: parseExpr(f.text, line), line }, pays: [], fors: f.fors };
                 rules.payoff.push(rule);
                 payoffIf = { indent, rule };
             } else if (word === 'pay') {
@@ -219,11 +278,11 @@ function parseRules(source: string): Rules {
         block = null;
         inPayoff = false;
         payoffIf = null;
-        const m = body.match(/^(honest\s+)?move\s+(\S+)\s+by\s+(.+)$/);
+        const m = body.match(/^(honest\s+)?move\s+([^\s(]+)\s*(?:\((.*)\))?\s+by\s+(.+)$/);
         if (m) {
             if (!/^[A-Za-z_]\w*$/.test(m[2])) throw new RulesError(line, `bad move name "${m[2]}": use letters, digits and _`);
-            move = { name: m[2], players: splitTop(m[3]), honest: !!m[1], description, line, conditions: [], sets: [], pays: [],
-                     reveals: [], cases: [] };
+            move = { name: m[2], params: m[3] === undefined ? [] : parseParams(m[3], line), players: splitTop(m[4]),
+                     honest: !!m[1], description, line, conditions: [], sets: [], pays: [], reveals: [], cases: [] };
             rules.moves.push(move);
             return;
         }
@@ -249,8 +308,24 @@ function parseRules(source: string): Rules {
             inPayoff = true;
         } else if (key === 'start') {
             rules.start = { value: value.trim(), line };
+        } else if (key === 'state' && /\bfor\b/.test(value)) {
+            // NAME[v]... = value for v, ... in DOMAIN, ...: on a line of its own, as for has commas
+            const a = value.match(/^\s*([A-Za-z_]\w*)\s*((?:\[[^\]]*\]\s*)+)=(.*?)\bfor\b(.*)$/);
+            if (!a) throw new RulesError(line, `expected state: NAME[v] = value for v in players, got "${value.trim()}"`);
+            const vars = [...a[2].matchAll(/\[([^\]]*)\]/g)].map(v => v[1].trim());
+            const fors = parseFor(a[4], line);
+            const all = fors.flatMap(f => f.vars);
+            for (const v of vars)
+                if (!all.includes(v)) throw new RulesError(line, `the indices of ${a[1]} must be the names after for, got "${v}"`);
+            for (const v of all) {
+                if (RESERVED.has(v)) throw new RulesError(line, `${v} cannot be the name after for: that is a keyword`);
+                if (vars.filter(w => w === v).length !== 1)
+                    throw new RulesError(line, `${v} must be an index of ${a[1]} once, as in ${a[1]}[${v}]`);
+            }
+            rules.indexedState.push({ name: a[1], vars, fors, e: parseExpr(a[3], line), line });
         } else if (key === 'state') {
             for (const part of splitTop(value)) {
+                if (part.includes('[')) throw new RulesError(line, `indexed state needs for: ${part} for p in players`);
                 const a = part.match(/^([A-Za-z_]\w*)\s*=\s*(.+)$/);
                 if (!a) throw new RulesError(line, `expected NAME = value in state, got "${part}"`);
                 if (rules.state.has(a[1])) throw new RulesError(line, `${a[1]} is in the state twice`);
@@ -278,7 +353,8 @@ function parseClause(move: Move, tail: Tail, body: string, line: number) {
         if (inCase) throw new RulesError(line, 'a case cannot have if lines: put them on the move, or use set if');
         move.conditions.push({ value: parseExpr(rest, line), line });
     } else if (word === 'set') {
-        tail.sets.push(...parseUpdates(rest, line));
+        const f = splitFor(rest, line), us = parseUpdates(f.text, line);
+        tail.sets.push(...(f.fors ? [{ k: 'for' as const, fors: f.fors, body: us, line }] : us));
     } else if (word === 'pay') {
         tail.pays.push(...parsePays(rest, line));
     } else if (word === 'next') {
@@ -313,11 +389,19 @@ function parseClause(move: Move, tail: Tail, body: string, line: number) {
     }
 }
 
+// TEXT for v in DOMAIN, ...: the text, and what follows for
+function splitFor(text: string, line: number): { text: string, fors?: For } {
+    const m = text.match(/^(.*?)\bfor\b(.*)$/);
+    return m ? { text: m[1], fors: parseFor(m[2], line) } : { text };
+}
+
 function parsePays(text: string, line: number): Pay[] {
+    const f = splitFor(text, line);
+    if (f.fors) return parsePays(f.text, line).map(p => ({ ...p, value: { ...p.value, fors: f.fors } }));
     return splitTop(text).map(part => {
-        const a = part.match(/^([A-Za-z_]\w*)\s*:\s*(.+)$/);
+        const a = part.match(/^([^:]+):(.+)$/);
         if (!a) throw new RulesError(line, `expected pay PLAYER: amount, got "${part}"`);
-        return { value: { who: a[1], e: parseExpr(a[2], line) }, line };
+        return { value: { who: parseExpr(a[1], line), e: parseExpr(a[2], line) }, line };
     });
 }
 
@@ -357,10 +441,111 @@ function parseUpdates(text: string, line: number): Update[] {
 
 function parseAssignments(text: string, line: number): Update[] {
     return splitTop(text).map(part => {
-        const a = part.match(/^([A-Za-z_]\w*)\s*=\s*(.+)$/);
-        if (!a) throw new RulesError(line, `expected set NAME = value, got "${part}"`);
-        return { k: 'set', name: a[1], e: parseExpr(a[2], line), line };
+        const a = part.match(/^([A-Za-z_]\w*)\s*((?:\[[^\]]*\]\s*)*)=(.+)$/);
+        if (!a || /^[=<>!]/.test(a[3])) throw new RulesError(line, `expected set NAME = value, got "${part}"`);
+        const args = [...a[2].matchAll(/\[([^\]]*)\]/g)].map(v => parseExpr(v[1], line));
+        return { k: 'set', name: a[1], args, e: parseExpr(a[3], line), line };
     });
+}
+
+// the values after NAME: in the parameters of a move, or after in in for
+function parseDomain(text: string, line: number): Domain {
+    text = text.trim();
+    if (text === 'players') return { k: 'players' };
+    const r = text.match(/^(-?\d+)\s*\.\.\s*(-?\d+)$/);
+    if (r) {
+        const lo = Number(r[1]), hi = Number(r[2]);
+        if (lo > hi) throw new RulesError(line, `${text} has no numbers: the first must not be larger than the last`);
+        if (hi - lo >= 1000) throw new RulesError(line, `${text} has more than 1000 numbers`);
+        return { k: 'range', lo, hi };
+    }
+    if (!/^[A-Za-z_]\w*$/.test(text)) throw new RulesError(line, `expected players, N..M, or names, got "${text}"`);
+    return { k: 'list', values: [text] };
+}
+
+// move NAME(PARAM: DOMAIN, ...): a list of names goes on after the commas
+function parseParams(text: string, line: number): Move['params'] {
+    const params: Move['params'] = [];
+    for (const part of splitTop(text)) {
+        const a = part.match(/^([A-Za-z_]\w*)\s*:(.*)$/);
+        const last = params[params.length - 1];
+        if (a) {
+            if (RESERVED.has(a[1])) throw new RulesError(line, `a parameter cannot be called ${a[1]}: that is a keyword`);
+            if (params.some(p => p.name === a[1])) throw new RulesError(line, `the parameter ${a[1]} is there twice`);
+            params.push({ name: a[1], domain: parseDomain(a[2], line) });
+        } else if (last && last.domain.k === 'list' && /^[A-Za-z_]\w*$/.test(part)) {
+            last.domain.values.push(part);
+        } else {
+            throw new RulesError(line, `expected NAME: values in the parameters of the move, got "${part}"`);
+        }
+    }
+    if (!params.length) throw new RulesError(line, 'expected parameters NAME: values between the parentheses');
+    return params;
+}
+
+// v, ... in DOMAIN, ... after for (the players or N..M)
+function parseFor(text: string, line: number): For {
+    const fors = [];
+    let rest = text;
+    while (true) {
+        const a = rest.match(/^\s*((?:[A-Za-z_]\w*\s*,\s*)*[A-Za-z_]\w*)\s+in\s+(players|-?\d+\s*\.\.\s*-?\d+)\s*(?:,(.*))?$/);
+        if (!a) throw new RulesError(line, `expected for NAME, ... in players (or N..M), got "for ${text.trim()}"`);
+        fors.push({ vars: splitTop(a[1]), domain: parseDomain(a[2], line) });
+        if (a[3] === undefined) return fors;
+        rest = a[3];
+    }
+}
+
+// the values of a domain, as expressions
+function domainValues(d: Domain, players: string[]): Expr[] {
+    if (d.k === 'players') return players.map(name => ({ k: 'id', name }));
+    if (d.k === 'list') return d.values.map(name => ({ k: 'id', name }));
+    return Array.from({ length: d.hi - d.lo + 1 }, (_, i) => ({ k: 'num', v: Rational.parse(String(Math.abs(d.lo + i))) }))
+        .map((e, i) => d.lo + i < 0 ? { k: 'neg', e } as Expr : e as Expr);
+}
+
+// how a value shows in the name of state or a move: A, 0, -1, none
+function valueText(e: Expr): string {
+    return e.k === 'id' ? e.name : e.k === 'num' ? e.v.n.toString() : e.k === 'neg' ? '-' + valueText(e.e) : '?';
+}
+
+// every combination of values for the names
+function bindings(vars: { name: string, values: Expr[] }[]): Map<string, Expr>[] {
+    let out = [new Map<string, Expr>()];
+    for (const v of vars) out = out.flatMap(b => v.values.map(x => new Map(b).set(v.name, x)));
+    return out;
+}
+
+function substUpdates(us: Update[], env: Map<string, Expr>): Update[] {
+    const s = (e: Expr) => subst(e, env);
+    return us.map(u => u.k === 'set' ? { ...u, args: u.args.map(s), e: s(u.e) }
+        : u.k === 'if' ? { ...u, cond: s(u.cond), yes: substUpdates(u.yes, env), no: substUpdates(u.no, env) }
+        : { ...u, body: substUpdates(u.body, env) });
+}
+
+function substPay(p: Pay, env: Map<string, Expr>): Pay {
+    return { ...p, value: { ...p.value, who: subst(p.value.who, env), e: subst(p.value.e, env) } };
+}
+
+// every combination of values for the names after for
+function forBindings(fors: For, players: string[]): Map<string, Expr>[] {
+    return bindings(fors.flatMap(f => f.vars.map(name => ({ name, values: domainValues(f.domain, players) }))));
+}
+
+// a move with values for its parameters
+function instance(m: Move, env: Map<string, Expr>): Move {
+    const s = (e: Expr) => subst(e, env);
+    const tail = <T extends Tail>(t: T): T => ({
+        ...t, sets: substUpdates(t.sets, env), pays: t.pays.map(p => substPay(p, env)),
+        next: t.next && { ...t.next, value: t.next.value.map(s) },
+    });
+    const name = [m.name, ...m.params.map(p => valueText(env.get(p.name)!))].join('_');
+    return {
+        ...tail(m), name, params: [],
+        players: m.players.map(p => { const v = env.get(p); return v ? (v.k === 'id' ? v.name : valueText(v)) : p; }),
+        conditions: m.conditions.map(c => ({ ...c, value: s(c.value) })),
+        cases: m.cases.map(c => ({ ...tail(c), when: c.when && s(c.when) })),
+    };
 }
 
 // ---- checks ---------------------------------------------------------------------
@@ -372,11 +557,60 @@ function check(rules: Rules) {
     if (!players.includes(rules.start.value)) throw new RulesError(rules.start.line, `${rules.start.value} is not a player`);
     if (!rules.moves.length) throw new RulesError(rules.start.line, 'the game needs moves: move NAME by PLAYER');
     for (const [name, c] of state) {
-        if (players.includes(name) || symbols.has(name) || KEYWORDS.has(name))
+        if (players.includes(name) || symbols.has(name) || RESERVED.has(name))
             throw new RulesError(c.line, `the state cannot be called ${name}: that is a player, constant or keyword`);
     }
+    // indexed state: an entry NAME[A][0] for each combination of indices
+    for (const d of rules.indexedState) {
+        if (players.includes(d.name) || symbols.has(d.name) || RESERVED.has(d.name) || state.has(d.name) || rules.arity.has(d.name))
+            throw new RulesError(d.line, `the state cannot be called ${d.name}: that is a player, constant, keyword or already in the state`);
+        rules.arity.set(d.name, d.vars.length);
+        const values = new Map(d.fors.flatMap(f => f.vars.map(v => [v, domainValues(f.domain, players)])));
+        for (const b of bindings([...values].map(([name, values]) => ({ name, values })))) {
+            const key = d.name + d.vars.map(v => `[${valueText(b.get(v)!)}]`).join('');
+            state.set(key, { value: subst(d.e, b), line: d.line });
+        }
+    }
+    // set, pay and payoff: lines with for: a copy for each combination of values
+    const loop = (fors: For, line: number, params: string[]) => {
+        for (const v of fors.flatMap(f => f.vars)) {
+            if (RESERVED.has(v) || players.includes(v) || symbols.has(v) || state.has(v) || rules.arity.has(v) || params.includes(v))
+                throw new RulesError(line, `${v} cannot be the name after for: that is a keyword, player, constant, parameter or in the state`);
+            if (fors.flatMap(f => f.vars).filter(w => w === v).length > 1) throw new RulesError(line, `${v} is after for twice`);
+        }
+        return forBindings(fors, players);
+    };
+    const unrollUpdates = (us: Update[], params: string[]): Update[] => us.flatMap(u => u.k === 'for'
+        ? loop(u.fors, u.line, params).flatMap(b => substUpdates(unrollUpdates(u.body, params), b))
+        : u.k === 'if' ? [{ ...u, yes: unrollUpdates(u.yes, params), no: unrollUpdates(u.no, params) }] : [u]);
+    const unrollPays = (ps: Pay[], params: string[]): Pay[] => ps.flatMap(p => p.value.fors
+        ? loop(p.value.fors, p.line, params).map(b => substPay({ ...p, value: { ...p.value, fors: undefined } }, b)) : [p]);
+    for (const m of rules.moves) {
+        const params = m.params.map(p => p.name);
+        for (const t of [m, ...m.cases]) {
+            t.sets = unrollUpdates(t.sets, params);
+            t.pays = unrollPays(t.pays, params);
+        }
+    }
+    rules.payoff = rules.payoff.flatMap(r => {
+        const pays = unrollPays(r.pays, []);
+        if (!r.fors) return [{ ...r, pays }];
+        if (!pays.length) throw new RulesError(r.cond!.line, 'the if needs pay lines indented below it');
+        return loop(r.fors, r.cond!.line, []).map(b => ({ cond: r.cond && { ...r.cond, value: subst(r.cond.value, b) },
+                                                         pays: pays.map(p => substPay(p, b)) }));
+    });
+    // moves with parameters: a move for each combination of values, named NAME_value_...
+    rules.moves = rules.moves.flatMap(m => {
+        if (!m.params.length) return [m];
+        for (const p of m.params) {
+            if (players.includes(p.name) || symbols.has(p.name) || state.has(p.name) || rules.arity.has(p.name))
+                throw new RulesError(m.line, `a parameter cannot be called ${p.name}: that is a player, constant or in the state`);
+            if (p.domain.k === 'list') for (const v of p.domain.values) if (!players.includes(v)) rules.values.add(v);
+        }
+        return bindings(m.params.map(p => ({ name: p.name, values: domainValues(p.domain, players) }))).map(b => instance(m, b));
+    });
     // the values that names in the state take (e.g. phase = open), so that a misspelled one is caught
-    const values = new Set<string>();
+    const values = new Set<string>(rules.values);
     const value = (e: Expr) => { if (e.k === 'id' && !state.has(e.name) && !KEYWORDS.has(e.name)) values.add(e.name); };
     for (const c of state.values()) value(c.value);
     for (const m of rules.moves)
@@ -385,38 +619,67 @@ function check(rules: Rules) {
         if ((name === 'me' || name === 'other') && !me) throw new RulesError(line, `${name} only makes sense in a move`);
         if (name === 'other' && players.length !== 2) throw new RulesError(line, 'other only makes sense with two players');
         if (symbols.has(name)) throw new RulesError(line, `${name} is a constant: it can only be paid or used after when, not used in the state`);
+        if (rules.arity.has(name)) throw new RulesError(line, `${name} needs ${rules.arity.get(name) === 1 ? 'an index' : 'indices'}, as in ${name}[me]`);
         if (!state.has(name) && !players.includes(name) && !KEYWORDS.has(name) && !values.has(name))
             throw new RulesError(line, `unknown name ${name}`);
     };
-    for (const c of state.values()) for (const n of names(c.value)) known(n, c.line, false);
+    // indexed state in e: declared, with as many indices as declared, whose names are known
+    const indices = (e: Expr | null, line: number, me: boolean) => {
+        for (const x of indexed(e)) {
+            const n = rules.arity.get(x.name);
+            if (n === undefined) throw new RulesError(line, `${x.name} is not indexed state (state: ${x.name}[p] = ... for p in players)`);
+            if (n !== x.args.length) throw new RulesError(line, `${x.name} has ${n} ${n === 1 ? 'index' : 'indices'}, not ${x.args.length}`);
+            for (const a of x.args) for (const v of names(a)) known(v, line, me);
+        }
+    };
+    // the names in a condition or a value
+    const refs = (e: Expr | null, line: number, me: boolean) => {
+        for (const n of names(e)) known(n, line, me);
+        indices(e, line, me);
+    };
+    // the names in an amount paid, or a side of a condition after when
+    const amounts = (e: Expr, line: number, me: boolean, what: string) => {
+        for (const n of names(e))
+            if (!symbols.has(n) && !state.has(n))
+                throw new RulesError(line, rules.arity.has(n) ? `${n} needs an index, as in ${n}[A]`
+                    : `${n} ${what} must be a constant, an infinitesimal, or a number in the state`);
+        indices(e, line, me);
+    };
+    // the player paid: a player, me, other, or any expression giving one, such as prev(me) or a name in the state
+    const payee = (who: Expr, line: number, me: boolean) => {
+        if (who.k === 'id' && (who.name === 'me' || who.name === 'other') && !me)
+            throw new RulesError(line, `${who.name} only makes sense in a move: nobody moves at the end of the game`);
+        if (who.k === 'id' && !players.includes(who.name) && who.name !== 'me' && who.name !== 'other' && !state.has(who.name))
+            throw new RulesError(line, `${who.name} is not a player`);
+        refs(who, line, me);
+    };
+    for (const c of state.values()) refs(c.value, c.line, false);
     const checkTail = (t: Tail) => {
         const nexts = t.next ? t.next.value.map(e => ({ value: e, line: t.next!.line })) : [];
-        for (const c of nexts) for (const n of names(c.value)) known(n, c.line, true);
+        for (const c of nexts) refs(c.value, c.line, true);
         for (const u of allUpdates(t.sets)) {
-            if (u.k === 'set' && !state.has(u.name)) throw new RulesError(u.line, `${u.name} is not in the state (add it to a state: line)`);
-            for (const n of names(u.k === 'set' ? u.e : u.cond)) known(n, u.line, true);
+            if (u.k === 'set') {
+                const n = rules.arity.get(u.name);
+                if (n === undefined && !state.has(u.name)) throw new RulesError(u.line, `${u.name} is not in the state (add it to a state: line)`);
+                if ((n ?? 0) !== u.args.length)
+                    throw new RulesError(u.line, n === undefined ? `${u.name} has no indices` : `${u.name} has ${n} ${n === 1 ? 'index' : 'indices'}, not ${u.args.length}`);
+                for (const a of u.args) refs(a, u.line, true);
+            }
+            if (u.k !== 'for') refs(u.k === 'set' ? u.e : u.cond, u.line, true);
         }
         for (const p of t.pays) {
-            const who = p.value.who;
-            if (!players.includes(who) && who !== 'me' && who !== 'other') throw new RulesError(p.line, `${who} is not a player`);
-            if (who === 'other' && players.length !== 2) throw new RulesError(p.line, 'other only makes sense with two players');
-            for (const n of names(p.value.e))
-                if (!symbols.has(n) && !state.has(n))
-                    throw new RulesError(p.line, `${n} in a payoff must be a constant, an infinitesimal, or a number in the state`);
+            payee(p.value.who, p.line, true);
+            amounts(p.value.e, p.line, true, 'in a payoff');
         }
     };
     for (const r of rules.payoff) {
         if (r.cond) {
             if (!r.pays.length) throw new RulesError(r.cond.line, 'the if needs pay lines indented below it');
-            for (const n of names(r.cond.value)) known(n, r.cond.line, false);
+            refs(r.cond.value, r.cond.line, false);
         }
         for (const p of r.pays) {
-            if (p.value.who === 'me' || p.value.who === 'other')
-                throw new RulesError(p.line, `${p.value.who} only makes sense in a move: nobody moves at the end of the game`);
-            if (!players.includes(p.value.who)) throw new RulesError(p.line, `${p.value.who} is not a player`);
-            for (const n of names(p.value.e))
-                if (!symbols.has(n) && !state.has(n))
-                    throw new RulesError(p.line, `${n} in a payoff must be a constant, an infinitesimal, or a number in the state`);
+            payee(p.value.who, p.line, false);
+            amounts(p.value.e, p.line, false, 'in a payoff');
         }
     }
     for (const m of rules.moves) {
@@ -431,14 +694,16 @@ function check(rules: Rules) {
                          next: m.next, orEnd: m.orEnd, end: m.end }];
             m.next = m.orEnd = m.end = undefined;
         }
-        for (const c of m.conditions) for (const n of names(c.value)) known(n, c.line, true);
+        for (const c of m.conditions) refs(c.value, c.line, true);
         checkTail(m);
         for (const c of m.cases) {
             if (!c.next && !c.end) throw new RulesError(c.line, `the case needs "next PLAYER" or "end" below it`);
             checkTail(c);
             for (const n of names(c.when!))
                 if (!symbols.has(n) && !state.has(n) && !['yes', 'no', 'true', 'false'].includes(n))
-                    throw new RulesError(c.line, `${n} after when must be a constant, an infinitesimal, or a number in the state`);
+                    throw new RulesError(c.line, rules.arity.has(n) ? `${n} needs an index, as in ${n}[A]`
+                        : `${n} after when must be a constant, an infinitesimal, or a number in the state`);
+            indices(c.when, c.line, true);
         }
     }
 }
@@ -471,6 +736,12 @@ function evaluate(e: Expr, pos: Position, players: string[], line: number, where
             return e.name;
         case 'neg': return number(ev(e.e)).neg();
         case 'not': return !bool(ev(e.e));
+        case 'index': return pos.state.get(key(e.name, e.args, pos, players, line, where))!;
+        case 'call': {
+            const p = ev(e.e), i = players.indexOf(p as string);
+            if (typeof p !== 'string' || i < 0) fail(`${e.f}(${show(p)}): ${show(p)} is not a player`);
+            return players[(i + (e.f === 'next' ? 1 : players.length - 1)) % players.length];
+        }
         case 'bin': {
             if (e.op === 'and') return bool(ev(e.l)) && bool(ev(e.r));
             if (e.op === 'or') return bool(ev(e.l)) || bool(ev(e.r));
@@ -497,8 +768,15 @@ function evaluate(e: Expr, pos: Position, players: string[], line: number, where
     }
 }
 
-function payoff(e: Expr, pos: Position, symbols: Set<string>, line: number, where: string): Poly {
-    const ev = (e: Expr): Poly => payoff(e, pos, symbols, line, where);
+// the entry of indexed state NAME[index]... at pos
+function key(name: string, args: Expr[], pos: Position, players: string[], line: number, where: string): string {
+    const k = name + args.map(a => `[${show(evaluate(a, pos, players, line, where))}]`).join('');
+    if (!pos.state.has(k)) throw new RulesError(line, `${k} is not in the state${where}`);
+    return k;
+}
+
+function payoff(e: Expr, pos: Position, symbols: Set<string>, line: number, where: string, players: string[]): Poly {
+    const ev = (e: Expr): Poly => payoff(e, pos, symbols, line, where, players);
     switch (e.k) {
         case 'num': return Poly.constant(e.v);
         case 'id': {
@@ -507,6 +785,12 @@ function payoff(e: Expr, pos: Position, symbols: Set<string>, line: number, wher
             if (!(v instanceof Rational)) throw new RulesError(line, `${e.name} is ${show(v!)}, not a number${where}`);
             return Poly.constant(v);
         }
+        case 'index': {
+            const k = key(e.name, e.args, pos, players, line, where), v = pos.state.get(k)!;
+            if (!(v instanceof Rational)) throw new RulesError(line, `${k} is ${show(v)}, not a number${where}`);
+            return Poly.constant(v);
+        }
+        case 'call': throw new RulesError(line, `${e.f}(...) is a player, not an amount`);
         case 'neg': return ev(e.e).neg();
         case 'not': throw new RulesError(line, 'not in a payoff');
         case 'bin': {
@@ -526,8 +810,8 @@ function payoff(e: Expr, pos: Position, symbols: Set<string>, line: number, wher
 
 // a condition after when, as CheckMate reads it: comparisons of sums over constants, infinitesimals and numbers in the
 // state, joined by & | and !
-function constraint(e: Expr, pos: Position, symbols: Set<string>, line: number, where: string): string {
-    const c = (e: Expr): string => constraint(e, pos, symbols, line, where);
+function constraint(e: Expr, pos: Position, symbols: Set<string>, line: number, where: string, players: string[]): string {
+    const c = (e: Expr): string => constraint(e, pos, symbols, line, where, players);
     // (& and | bind equally tightly in CheckMate)
     const group = (e: Expr) => e.k === 'bin' && (e.op === 'and' || e.op === 'or') ? `(${c(e)})` : c(e);
     if (e.k === 'not') return `!(${c(e.e)})`;
@@ -536,7 +820,7 @@ function constraint(e: Expr, pos: Position, symbols: Set<string>, line: number, 
     if (e.k === 'bin' && ['=', '!=', '<', '<=', '>', '>='].includes(e.op)) {
         const side = (s: Expr) => {
             try {
-                return payoff(s, pos, symbols, line, where).toString();
+                return payoff(s, pos, symbols, line, where, players).toString();
             } catch (err) {
                 if (err instanceof RulesError) throw err;
                 throw new RulesError(line, (err as Error).message.replace('the payoff', 'the condition') + where);
@@ -560,6 +844,12 @@ export function compileRules(source: string): Compiled {
     for (const [name, c] of rules.state) initial.state.set(name, evaluate(c.value, initial, players, c.line, ''));
 
     let leaves = 0;
+    // the index of the player that p pays
+    const paid = (p: Pay, pos: Position, where: string) => {
+        const who = evaluate(p.value.who, pos, players, p.line, where);
+        if (typeof who !== 'string' || !players.includes(who)) throw new RulesError(p.line, `${show(who)} is not a player${where}`);
+        return players.indexOf(who);
+    };
     const after = (history: string[]) => history.length ? ` (after ${history.join(' ')})` : ' (at the start)';
     // the moves of the player to move at `pos` that are possible there
     const possibleAt = (pos: Position, where: string) => rules.moves.filter(m => m.players.includes(pos.turn) &&
@@ -588,7 +878,12 @@ export function compileRules(source: string): Compiled {
         // changes to the state and payments of a move or a case, all from the state before the move
         const update = (state: Map<string, Value>, us: Update[]) => {
             for (const u of us) {
-                if (u.k === 'set') { state.set(u.name, evaluate(u.e, pos, players, u.line, where)); continue; }
+                if (u.k === 'set') {
+                    const k = u.args.length ? key(u.name, u.args, pos, players, u.line, where) : u.name;
+                    state.set(k, evaluate(u.e, pos, players, u.line, where));
+                    continue;
+                }
+                if (u.k === 'for') throw new Error('for is unrolled by check()');
                 const c = evaluate(u.cond, pos, players, u.line, where);
                 if (typeof c !== 'boolean') throw new RulesError(u.line, `the condition is ${show(c)}, not yes or no${where}`);
                 update(state, c ? u.yes : u.no);
@@ -596,9 +891,8 @@ export function compileRules(source: string): Compiled {
         };
         const pay = (payoffs: Poly[], ps: Pay[]) => {
             for (const p of ps) {
-                const who = p.value.who === 'me' ? pos.turn : p.value.who === 'other' ? players.find(q => q !== pos.turn)! : p.value.who;
-                const i = players.indexOf(who);
-                payoffs[i] = payoffs[i].add(payoff(p.value.e, pos, symbols, p.line, where));
+                const i = paid(p, pos, where);
+                payoffs[i] = payoffs[i].add(payoff(p.value.e, pos, symbols, p.line, where, players));
             }
         };
         for (const m of possible) {
@@ -622,8 +916,8 @@ export function compileRules(source: string): Compiled {
                             if (!v) continue;
                         }
                         for (const p of r.pays) {
-                            const i = players.indexOf(p.value.who);
-                            payoffs[i] = payoffs[i].add(payoff(p.value.e, end, symbols, p.line, at));
+                            const i = paid(p, end, at);
+                            payoffs[i] = payoffs[i].add(payoff(p.value.e, end, symbols, p.line, at, players));
                         }
                     }
                     players.forEach((p, i) => {
@@ -667,7 +961,7 @@ export function compileRules(source: string): Compiled {
                 const caseState = new Map(state), casePayoffs = payoffs.slice();
                 update(caseState, c.sets);
                 pay(casePayoffs, c.pays);
-                const condition = c.when ? constraint(c.when, pos, symbols, c.line, where) : 'true';
+                const condition = c.when ? constraint(c.when, pos, symbols, c.line, where, players) : 'true';
                 follow(`${indent}  if ${c.name ? c.name + ': ' : ''}${condition}`, indent + '  ', c, caseState, casePayoffs,
                        comment(c.description), c.line, now);
             }

@@ -1,0 +1,6 @@
+players: A, I, B
+constants: m
+infinitesimals: eps
+
+A
+  honest go -> A: 2 - 2 * m, I: 2 + 2 * m - eps, B: 2 - eps

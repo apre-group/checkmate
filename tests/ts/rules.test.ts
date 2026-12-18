@@ -391,6 +391,199 @@ honest move go by A
     if true -> A: x`);
 });
 
+test('indexed state: NAME[v] = value for v in players, read and set with any index', () => {
+    assert.equal(tree(`players: A, B, C
+constants: m
+state: locked[p] = no for p in players
+state: knows[p][q] = p = q for p, q in players
+payoff:
+  if locked[B]
+    pay B: m
+honest move lock by A, B, C
+  if not locked[me] and knows[me][me]
+  set locked[me] = yes, knows[next(me)][me] = yes
+  next next(me) or end
+`), `A
+  honest lock -> B
+    honest lock -> C
+      honest lock -> A: 0, B: m, C: 0`);
+    // A knows C's secret only once C has told it: start with C
+    assert.equal(tree(`players: A, B, C
+constants: m
+start: C
+state: knows[p][q] = p = q for p, q in players
+state: paid[p] = 0 for p in players
+payoff:
+  if knows[B][A]
+    pay B: m
+honest move tell by A, B, C
+  if not knows[next(me)][me]
+  set knows[next(me)][me] = yes, paid[me] = paid[me] + 1
+  pay prev(me): paid[next(me)] + 1
+  next next(me)
+honest move stop by A, B, C
+  if knows[next(me)][me]
+  end
+`), `C
+  honest tell -> A
+    honest tell -> B
+      honest tell -> C
+        honest stop -> A: 2, B: 1 + m, C: 1`);
+});
+
+test('indexed state: numbers as indices, and indices computed from the state', () => {
+    assert.equal(tree(`players: A
+state: slot[i] = 0 for i in -1..1
+state: at = -1
+honest move put by A
+  if at <= 1
+  set slot[at] = at * 10, at = at + 1
+  next A or end
+`), `A
+  honest put -> A
+    honest put -> A
+      honest put -> A: 0`);
+    assert.equal(tree(`players: A
+constants: c
+state: v[i][p] = i for i in 1..2, p in players
+honest move go by A
+  pay A: v[2][A] * c + v[1][me]
+  end
+`), `A
+  honest go -> A: 2 * c + 1`);
+});
+
+test('moves with parameters: a move for each combination of values, named after them', () => {
+    assert.equal(tree(`players: A, B
+constants: m
+state: last = none
+honest move lock(slot: 0..1, who: players) by A
+  set last = who
+  pay who: slot * m
+  next B
+honest move bid(v: low, high) by B
+  if last = A or v = high
+  pay me: 1
+  end
+`), `A
+  honest lock_0_A -> B
+    honest bid_low -> A: 0, B: 1
+    honest bid_high -> A: 0, B: 1
+  honest lock_0_B -> B
+    honest bid_high -> A: 0, B: 1
+  honest lock_1_A -> B
+    honest bid_low -> A: m, B: 1
+    honest bid_high -> A: m, B: 1
+  honest lock_1_B -> B
+    honest bid_high -> A: 0, B: m + 1`);
+    // a parameter can be a player who moves, and be used in the cases of a condition node
+    assert.equal(tree(`players: A, B
+start: B
+state: done = no
+honest move go(p: players) by p
+  if not done
+  set done = yes
+  next A
+honest move stop by A
+  if done
+  end
+`), `B
+  honest go_B -> A
+    honest stop -> A: 0, B: 0`);
+    assert.equal(tree(`players: A, B
+unknown_constants: x
+state: done = no
+honest move go(p: players, k: 1..2) by A
+  if not done
+  set done = yes
+  next p when x < k, end when x >= k
+honest move stop by A, B
+  if done
+  end
+`).split('\n').slice(0, 9).join('\n'), `A
+  honest go_A_1 -> ?
+    if x < 1 -> A
+      honest stop -> A: 0, B: 0
+    if x >= 1 -> A: 0, B: 0
+  honest go_A_2 -> ?
+    if x < 2 -> A
+      honest stop -> A: 0, B: 0
+    if x >= 2 -> A: 0, B: 0`);
+});
+
+test('set, pay and payoff: lines with for: a copy for each value, all from the state before the move', () => {
+    // n becomes 5, 2, 2; the move pays m and 1 for each player from n = 1, 1, 1; payoff: pays n, and m to A (from C)
+    assert.equal(tree(`players: A, B, C
+constants: m
+state: n[p] = 1 for p in players
+payoff:
+  pay p: n[p] for p in players
+  if n[p] > 2 for p in players
+    pay p: m, prev(p): -m
+honest move go by A
+  set n[p] = n[p] + n[next(p)] for p in players
+  set if p = A then n[p] = 5 for p in players
+  pay p: n[p] * m, me: 1 for p in players
+  end
+`), `A
+  honest go -> A: 2 * m + 8, B: m + 2, C: 2`);
+    // in a case, with numbers, and with a parameter of the move
+    assert.equal(tree(`players: A
+unknown_constants: x
+state: s[i] = 0 for i in 1..3
+honest move go(k: 2..2) by A
+  if s[3] = 0
+  when x > 0
+    set s[i] = i * k for i in 1..3
+    pay A: s[i] for i in 1..3
+    next A or end
+  when x <= 0
+    end
+honest move stop by A
+  if s[3] = 6
+  pay A: s[1] + s[2] + s[3]
+  end
+`), `A
+  honest go_2 -> ?
+    if x > 0 -> A
+      honest stop -> A: 12
+    if x <= 0 -> A: 0`);
+});
+
+test('errors in indexed state and moves with parameters', () => {
+    const H = 'players: A, B\n';
+    fails(H + 'state: c[p] = 0\nhonest move go by A\n  end\n', 2, /indexed state needs for/);
+    fails(H + 'state: c[p] = 0 for q in players\nhonest move go by A\n  end\n', 2, /the indices of c must be the names after for/);
+    fails(H + 'state: c[p][p] = 0 for p in players\nhonest move go by A\n  end\n', 2, /p must be an index of c once/);
+    fails(H + 'state: c[p] = 0 for p in players, x = 1\nhonest move go by A\n  end\n', 2, /expected for NAME, \.\.\. in players/);
+    fails(H + 'state: c = 0\nstate: c[p] = 0 for p in players\nhonest move go by A\n  end\n', 3, /the state cannot be called c/);
+    fails(H + 'state: c[p] = 0 for p in players\nhonest move go by A\n  if c > 0\n  end\n', 4, /c needs an index, as in c\[me\]/);
+    fails(H + 'state: c[p] = 0 for p in players\nhonest move go by A\n  if c[me][me] > 0\n  end\n', 4, /c has 1 index, not 2/);
+    fails(H + 'state: c[p] = 0 for p in players\nhonest move go by A\n  if d[me] > 0\n  end\n', 4, /d is not indexed state/);
+    fails(H + 'state: c[p] = 0 for p in players\nhonest move go by A\n  set c = 1\n  end\n', 4, /c has 1 index, not 0/);
+    fails(H + 'state: c = 0\nhonest move go by A\n  set c[A] = 1\n  end\n', 4, /c has no indices/);
+    fails(H + 'state: c[p] = 0 for p in players\nhonest move go by A\n  pay A: c\n  end\n', 4, /c needs an index/);
+    fails(H + 'state: c[i] = 0 for i in 0..1\nhonest move go by A\n  set c[2] = 1\n  end\n', 4, /c\[2\] is not in the state \(at the start\)/);
+    fails(H + 'state: c[p] = no for p in players\nhonest move go by A\n  pay A: c[A]\n  end\n', 4, /c\[A\] is false, not a number/);
+    fails(H + 'state: c[p] = 0 for p in players\nhonest move go by A\n  pay c[A]: 1\n  end\n', 4, /0 is not a player/);
+    fails(H + 'state: c = 0\nhonest move go by A\n  pay c: 1\n  end\n', 4, /0 is not a player \(at the start\)/);
+    fails(H + 'honest move go by A\n  pay C: 1\n  end\n', 3, /C is not a player/);
+    fails(H + 'honest move go by A\n  next prev(1)\n', 3, /prev\(1\): 1 is not a player/);
+    fails(H + 'honest move go(k: 2..1) by A\n  end\n', 2, /2\.\.1 has no numbers/);
+    fails(H + 'honest move go(me: 0..1) by A\n  end\n', 2, /a parameter cannot be called me/);
+    fails(H + 'honest move go(A: 0..1) by A\n  end\n', 2, /a parameter cannot be called A/);
+    fails(H + 'honest move go(k: 0..1, k: players) by A\n  end\n', 2, /the parameter k is there twice/);
+    fails(H + 'honest move go(k: 0..1, x) by A\n  end\n', 2, /expected NAME: values in the parameters/);
+    fails(H + 'honest move go(k: 0..1) by k\n  end\n', 2, /0 is not a player/);
+    fails(H + 'state: x = 0\nhonest move go(v: low, high) by A\n  if v = mid\n  end\n', 4, /unknown name mid/);
+    fails(H + 'honest move go by A\n  pay me: 1 for me in players\n  end\n', 3, /me cannot be the name after for/);
+    fails(H + 'honest move go(k: 0..1) by A\n  pay A: k for k in players\n  end\n', 3, /k cannot be the name after for/);
+    fails(H + 'state: n = 0\nhonest move go by A\n  set n = p for p in players, p in 0..1\n  end\n', 4, /p is after for twice/);
+    fails(H + 'honest move go by A\n  pay p: 1 for p in nobody\n  end\n', 3, /expected for NAME, \.\.\. in players/);
+    fails(H + 'payoff:\n  if p = A for p in players\nhonest move go by A\n  end\n', 3, /the if needs pay lines/);
+    fails(H + 'payoff:\n  if p = A for p in players\n    pay q: 1\nhonest move go by A\n  end\n', 4, /q is not a player/);
+});
+
 test('descriptions follow the moves', () => {
     assert.equal(tree(`players: A, B
 honest move go by A  # goes on
