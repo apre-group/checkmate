@@ -550,6 +550,74 @@ honest move stop by A
     if x <= 0 -> A: 0`);
 });
 
+test('set with indices that have indices in them', () => {
+    assert.equal(tree(`players: A, B
+state: rep[p] = B for p in players
+state: knows[p][q] = no for p, q in players
+honest move go by A
+  set knows[prev(me)][rep[prev(me)]] = yes, rep [ me ] = A
+  next B
+honest move stop by B
+  if knows[B][B] and rep[A] = A
+  end
+`), `A
+  honest go -> B
+    honest stop -> A: 0, B: 0`);
+    fails('players: A\nstate: n[p] = 0 for p in players\nhonest move go by A\n  set n[A = 1\n  end\n', 4, /expected set NAME = value/);
+});
+
+test('parameters over subsets of players, with in and size', () => {
+    assert.equal(tree(`players: A, B, C
+constants: m
+state: told = none
+state: knows[p] = no for p in players
+honest move tell(to: subsets of players) by A
+  if not me in to
+  set told = to
+  set if p in to then knows[p] = yes for p in players
+  pay me: -size(to) * m
+  next B
+honest move stop by B
+  if knows[C] = (C in told) and (B in told or size(told) = 0)
+  end
+honest move skip by B
+  if not B in told and size(told) > 0
+  end
+`), `A
+  honest tell_none -> B
+    honest stop -> A: 0, B: 0, C: 0
+  honest tell_B -> B
+    honest stop -> A: -m, B: 0, C: 0
+  honest tell_C -> B
+    honest skip -> A: -m, B: 0, C: 0
+  honest tell_B+C -> B
+    honest stop -> A: -2 * m, B: 0, C: 0`);
+    // sets of players compare with =
+    assert.equal(tree(`players: A, B
+state: last = none
+honest move pick(s: subsets of players) by A
+  set last = s
+  next B
+honest move check(t: subsets of players) by B
+  if t = last
+  end
+`), `A
+  honest pick_none -> B
+    honest check_none -> A: 0, B: 0
+  honest pick_A -> B
+    honest check_A -> A: 0, B: 0
+  honest pick_B -> B
+    honest check_B -> A: 0, B: 0
+  honest pick_A+B -> B
+    honest check_A+B -> A: 0, B: 0`);
+    const H = 'players: A, B\n';
+    fails(H + 'honest move go(s: subsets of players) by A\n  if A in me\n  end\n', 3, /A after in is not a set of players/);
+    fails(H + 'honest move go(s: subsets of players) by A\n  if size(me) = 0\n  end\n', 3, /size\(A\): A is not a set of players/);
+    fails(H + 'honest move go(s: subsets of players) by A\n  if s = A\n  end\n', 3, /cannot compare none with A/);
+    fails(H + 'honest move go(s: subsets of players) by A\n  pay A: s\n  end\n', 3, /a set of players is not an amount/);
+    fails(H + 'honest move go(s: subsets of A) by A\n  end\n', 2, /expected players, N\.\.M, or names/);
+});
+
 test('errors in indexed state and moves with parameters', () => {
     const H = 'players: A, B\n';
     fails(H + 'state: c[p] = 0\nhonest move go by A\n  end\n', 2, /indexed state needs for/);
@@ -699,7 +767,7 @@ test('errors while playing the game out', () => {
 });
 
 test('every example compiles', () => {
-    for (const name of ['loan', 'loan_with_deposit', 'market_entry', 'closing_channel', 'centipede']) {
+    for (const name of ['loan', 'loan_with_deposit', 'market_entry', 'closing_channel', 'centipede', 'routing']) {
         const { text, leaves } = compileRules(readFileSync(`examples/readable/${name}.rules`, 'utf8'));
         assert.ok(leaves > 0 && text.includes('honest'), name);
     }

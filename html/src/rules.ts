@@ -29,13 +29,15 @@ type Expr =
     | { k: 'neg' | 'not', e: Expr }
     | { k: 'bin', op: string, l: Expr, r: Expr }
     | { k: 'index', name: string, args: Expr[] }  // state indexed by players or numbers: NAME[index]...
-    | { k: 'call', f: 'prev' | 'next', e: Expr };  // the player before or after a player, in the order of players:
+    | { k: 'call', f: 'prev' | 'next' | 'size', e: Expr }  // the player before or after one, in the order of players:;
+                                                          // the number of players in a set
+    | { k: 'set', members: string[] };  // a set of players, the value of a parameter over subsets of players
 
 // words that cannot be names
 const OPERATORS = ['and', 'or', 'not', 'if', 'then', 'else', 'try', 'catch', 'when', 'for', 'in'];
 const KEYWORDS = new Set(['yes', 'no', 'true', 'false', 'me', 'other', ...OPERATORS]);
 // and names that cannot be given to the state or to parameters
-const RESERVED = new Set([...KEYWORDS, 'prev', 'next', 'players', 'end']);
+const RESERVED = new Set([...KEYWORDS, 'prev', 'next', 'size', 'players', 'end']);
 
 function parseExpr(text: string, line: number): Expr {
     const tokens: string[] = [];
@@ -73,7 +75,7 @@ function parseExpr(text: string, line: number): Expr {
         if (t === '-') return { k: 'neg', e: primary() };
         if (/^\d/.test(t)) return { k: 'num', v: Rational.parse(t) };
         if (/^[A-Za-z_]/.test(t) && !OPERATORS.includes(t)) {
-            if ((t === 'prev' || t === 'next') && peek() === '(') {
+            if ((t === 'prev' || t === 'next' || t === 'size') && peek() === '(') {
                 i++;
                 const e = or();
                 if (tokens[i++] !== ')') fail('")"');
@@ -93,7 +95,7 @@ function parseExpr(text: string, line: number): Expr {
     };
     const product = binary(primary, ['*', '/']);
     const sum = binary(product, ['+', '-']);
-    const comparison = binary(sum, ['=', '!=', '<', '<=', '>', '>=']);
+    const comparison = binary(sum, ['=', '!=', '<', '<=', '>', '>=', 'in']);
     const negation = (): Expr => {
         if (peek() === 'not') { i++; return { k: 'not', e: negation() }; }
         return comparison();
@@ -123,15 +125,24 @@ function indexed(e: Expr | null, out: { name: string, args: Expr[] }[] = []): { 
     return out;
 }
 
-// e with names replaced (by the values of a for, or the parameters of a move)
+// e with names replaced (by the values of a for, or the parameters of a move); e itself if nothing changes, so that
+// the copies of a move share what does not depend on its parameters (see possibleAt)
 function subst(e: Expr, env: Map<string, Expr>): Expr {
     switch (e.k) {
-        case 'num': return e;
+        case 'num': case 'set': return e;
         case 'id': return env.get(e.name) ?? e;
-        case 'neg': case 'not': return { k: e.k, e: subst(e.e, env) };
-        case 'call': return { k: 'call', f: e.f, e: subst(e.e, env) };
-        case 'bin': return { k: 'bin', op: e.op, l: subst(e.l, env), r: subst(e.r, env) };
-        case 'index': return { k: 'index', name: e.name, args: e.args.map(a => subst(a, env)) };
+        case 'neg': case 'not': case 'call': {
+            const x = subst(e.e, env);
+            return x === e.e ? e : { ...e, e: x };
+        }
+        case 'bin': {
+            const l = subst(e.l, env), r = subst(e.r, env);
+            return l === e.l && r === e.r ? e : { ...e, l, r };
+        }
+        case 'index': {
+            const args = e.args.map(a => subst(a, env));
+            return args.every((a, i) => a === e.args[i]) ? e : { ...e, args };
+        }
     }
 }
 
@@ -178,7 +189,7 @@ interface Case extends Tail {
 }
 
 // the values of a parameter of a move, or of a variable after for: the players, the numbers from N to M, or names
-type Domain = { k: 'players' } | { k: 'range', lo: number, hi: number } | { k: 'list', values: string[] };
+type Domain = { k: 'players' } | { k: 'subsets' } | { k: 'range', lo: number, hi: number } | { k: 'list', values: string[] };
 // for v, ... in DOMAIN, ...
 type For = { vars: string[], domain: Domain }[];
 
@@ -441,10 +452,27 @@ function parseUpdates(text: string, line: number): Update[] {
 
 function parseAssignments(text: string, line: number): Update[] {
     return splitTop(text).map(part => {
-        const a = part.match(/^([A-Za-z_]\w*)\s*((?:\[[^\]]*\]\s*)*)=(.+)$/);
-        if (!a || /^[=<>!]/.test(a[3])) throw new RulesError(line, `expected set NAME = value, got "${part}"`);
-        const args = [...a[2].matchAll(/\[([^\]]*)\]/g)].map(v => parseExpr(v[1], line));
-        return { k: 'set', name: a[1], args, e: parseExpr(a[3], line), line };
+        const bad = () => new RulesError(line, `expected set NAME = value, got "${part}"`);
+        const name = part.match(/^[A-Za-z_]\w*/);
+        if (!name) throw bad();
+        // the indices, each in [...], which can have [...] in them
+        const args: Expr[] = [];
+        let i = name[0].length;
+        while (true) {
+            while (part[i] === ' ') i++;
+            if (part[i] !== '[') break;
+            let depth = 0, j = i;
+            do {
+                if (part[j] === '[') depth++;
+                else if (part[j] === ']') depth--;
+                j++;
+            } while (depth > 0 && j < part.length);
+            if (depth > 0) throw bad();
+            args.push(parseExpr(part.slice(i + 1, j - 1), line));
+            i = j;
+        }
+        if (part[i] !== '=' || /^[=<>!]/.test(part.slice(i + 1))) throw bad();
+        return { k: 'set', name: name[0], args, e: parseExpr(part.slice(i + 1), line), line };
     });
 }
 
@@ -452,6 +480,7 @@ function parseAssignments(text: string, line: number): Update[] {
 function parseDomain(text: string, line: number): Domain {
     text = text.trim();
     if (text === 'players') return { k: 'players' };
+    if (/^subsets\s+of\s+players$/.test(text)) return { k: 'subsets' };
     const r = text.match(/^(-?\d+)\s*\.\.\s*(-?\d+)$/);
     if (r) {
         const lo = Number(r[1]), hi = Number(r[2]);
@@ -500,13 +529,24 @@ function parseFor(text: string, line: number): For {
 function domainValues(d: Domain, players: string[]): Expr[] {
     if (d.k === 'players') return players.map(name => ({ k: 'id', name }));
     if (d.k === 'list') return d.values.map(name => ({ k: 'id', name }));
+    if (d.k === 'subsets') {
+        // the empty set, then those of one player, of two, ..., each in the order of players:
+        const all: string[][] = [];
+        const pick = (from: number, size: number, chosen: string[]) => {
+            if (chosen.length === size) { all.push(chosen); return; }
+            for (let i = from; i < players.length; i++) pick(i + 1, size, [...chosen, players[i]]);
+        };
+        for (let size = 0; size <= players.length; size++) pick(0, size, []);
+        return all.map(members => ({ k: 'set', members }));
+    }
     return Array.from({ length: d.hi - d.lo + 1 }, (_, i) => ({ k: 'num', v: Rational.parse(String(Math.abs(d.lo + i))) }))
         .map((e, i) => d.lo + i < 0 ? { k: 'neg', e } as Expr : e as Expr);
 }
 
-// how a value shows in the name of state or a move: A, 0, -1, none
+// how a value shows in the name of state or a move: A, 0, -1, none, A+B (a set of players; none if empty)
 function valueText(e: Expr): string {
-    return e.k === 'id' ? e.name : e.k === 'num' ? e.v.n.toString() : e.k === 'neg' ? '-' + valueText(e.e) : '?';
+    return e.k === 'id' ? e.name : e.k === 'num' ? e.v.n.toString() : e.k === 'neg' ? '-' + valueText(e.e)
+        : e.k === 'set' ? new PlayerSet(e.members).toString() : '?';
 }
 
 // every combination of values for the names
@@ -710,7 +750,14 @@ function check(rules: Rules) {
 
 // ---- playing it out ---------------------------------------------------------------
 
-type Value = boolean | Rational | string;
+// a set of players, in the order of players:
+class PlayerSet {
+    readonly members: string[];
+    constructor(members: string[]) { this.members = members; }
+    toString() { return this.members.length ? this.members.join('+') : 'none'; }
+}
+
+type Value = boolean | Rational | string | PlayerSet;
 
 interface Position {
     turn: string;
@@ -737,7 +784,12 @@ function evaluate(e: Expr, pos: Position, players: string[], line: number, where
         case 'neg': return number(ev(e.e)).neg();
         case 'not': return !bool(ev(e.e));
         case 'index': return pos.state.get(key(e.name, e.args, pos, players, line, where))!;
+        case 'set': return new PlayerSet(e.members);
         case 'call': {
+            if (e.f === 'size') {
+                const v = ev(e.e);
+                return v instanceof PlayerSet ? Rational.parse(String(v.members.length)) : fail(`size(${show(v)}): ${show(v)} is not a set of players`);
+            }
             const p = ev(e.e), i = players.indexOf(p as string);
             if (typeof p !== 'string' || i < 0) fail(`${e.f}(${show(p)}): ${show(p)} is not a player`);
             return players[(i + (e.f === 'next' ? 1 : players.length - 1)) % players.length];
@@ -746,10 +798,15 @@ function evaluate(e: Expr, pos: Position, players: string[], line: number, where
             if (e.op === 'and') return bool(ev(e.l)) && bool(ev(e.r));
             if (e.op === 'or') return bool(ev(e.l)) || bool(ev(e.r));
             const l = ev(e.l), r = ev(e.r);
+            if (e.op === 'in') {
+                if (!(r instanceof PlayerSet)) fail(`${show(r)} after in is not a set of players`);
+                return (r as PlayerSet).members.includes(l as string);
+            }
             if (e.op === '=' || e.op === '!=') {
-                if (typeof l !== typeof r || (l instanceof Rational) !== (r instanceof Rational))
+                if (typeof l !== typeof r || (l instanceof Rational) !== (r instanceof Rational) || (l instanceof PlayerSet) !== (r instanceof PlayerSet))
                     fail(`cannot compare ${show(l)} with ${show(r)}`);
-                const same = l instanceof Rational ? l.n === (r as Rational).n && l.d === (r as Rational).d : l === r;
+                const same = l instanceof Rational ? l.n === (r as Rational).n && l.d === (r as Rational).d
+                    : l instanceof PlayerSet ? l.toString() === r.toString() : l === r;
                 return e.op === '=' ? same : !same;
             }
             const a = number(l), b = number(r);
@@ -790,7 +847,12 @@ function payoff(e: Expr, pos: Position, symbols: Set<string>, line: number, wher
             if (!(v instanceof Rational)) throw new RulesError(line, `${k} is ${show(v)}, not a number${where}`);
             return Poly.constant(v);
         }
-        case 'call': throw new RulesError(line, `${e.f}(...) is a player, not an amount`);
+        case 'call': {
+            if (e.f !== 'size') throw new RulesError(line, `${e.f}(...) is a player, not an amount`);
+            const v = evaluate(e, pos, players, line, where);
+            return Poly.constant(v as Rational);
+        }
+        case 'set': throw new RulesError(line, 'a set of players is not an amount');
         case 'neg': return ev(e.e).neg();
         case 'not': throw new RulesError(line, 'not in a payoff');
         case 'bin': {
@@ -852,12 +914,19 @@ export function compileRules(source: string): Compiled {
     };
     const after = (history: string[]) => history.length ? ` (after ${history.join(' ')})` : ' (at the start)';
     // the moves of the player to move at `pos` that are possible there
-    const possibleAt = (pos: Position, where: string) => rules.moves.filter(m => m.players.includes(pos.turn) &&
-        m.conditions.every(c => {
-            const v = evaluate(c.value, pos, players, c.line, where);
-            if (typeof v !== 'boolean') throw new RulesError(c.line, `the condition is ${show(v)}, not yes or no${where}`);
+    const possibleAt = (pos: Position, where: string) => {
+        // (a condition that does not use the parameters of a move is the same in all its copies: decided once)
+        const decided = new Map<Expr, boolean>();
+        return rules.moves.filter(m => m.players.includes(pos.turn) && m.conditions.every(c => {
+            let v: Value | undefined = decided.get(c.value);
+            if (v === undefined) {
+                v = evaluate(c.value, pos, players, c.line, where);
+                if (typeof v !== 'boolean') throw new RulesError(c.line, `the condition is ${show(v)}, not yes or no${where}`);
+                decided.set(c.value, v);
+            }
             return v;
         }));
+    };
     // the lines below the node at `pos`; `line`: the rules line that led there; `honest`: on an honest history;
     // `revealed`: the unknowns revealed on the way
     const play = (pos: Position, history: string[], indent: string, line: number, honest: boolean, revealed: Set<string>,

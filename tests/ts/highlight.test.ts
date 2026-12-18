@@ -38,6 +38,9 @@ const PARAMETERS = `players: Ann
 move lock(slot: 0..2) by Ann
   set seen[next(me)] = yes
   end
+move share(to: subsets of players) by Ann
+  if Ann in to and size(to) > 1
+  end
 `;
 
 test('the highlighted text is the text, with a newline at the end', () => {
@@ -71,11 +74,12 @@ test('rules: indexed state and moves with parameters', () => {
     const html = highlightRules(RULES, 0), params = highlightRules(PARAMETERS, 0);
     assert.equal(unhighlight(params), PARAMETERS + '\n');
     for (const word of ['for', 'in', 'players']) assert.ok(classes(html, word).includes('h-key'), word);
+    for (const word of ['subsets', 'of', 'in', 'size']) assert.ok(classes(params, word).includes('h-key'), word);
     assert.deepEqual(classes(params, 'lock'), ['h-action']);
     assert.deepEqual(classes(params, 'slot'), ['h-const']);
     assert.deepEqual(classes(params, '2'), ['h-num']);
     assert.deepEqual(classes(params, 'next'), ['h-key']);
-    assert.deepEqual(classes(params, 'Ann'), ['h-player', 'h-player']);
+    assert.deepEqual(classes(params, 'Ann'), ['h-player', 'h-player', 'h-player', 'h-player']);
 });
 
 test('the line of an error is marked', () => {

@@ -55,7 +55,7 @@ def run(cmd, check_rc=True, timeout=None):
 # ---- expressions: ("num", Fraction), ("id", name), ("neg", e), ("not", e), ("bin", op, l, r), indexed state
 # ("idx", name, [index, ...]), and ("call", "prev" or "next", player) ----
 
-PREC = {"or": 1, "and": 2, "=": 4, "!=": 4, "<": 4, "<=": 4, ">": 4, ">=": 4, "+": 5, "-": 5, "*": 6, "/": 6}
+PREC = {"or": 1, "and": 2, "in": 4, "=": 4, "!=": 4, "<": 4, "<=": 4, ">": 4, ">=": 4, "+": 5, "-": 5, "*": 6, "/": 6}
 
 
 def show(e, rng, outer=0):
@@ -110,6 +110,8 @@ def value(e, env, line):
         return env[e[1]]
     if kind == "idx":
         return env[key(e, env, line)]
+    if kind == "call" and e[1] == "size":
+        return Fraction(len(value(e[2], env, line)))
     if kind == "call":
         players = env["players"]
         i = players.index(value(e[2], env, line))
@@ -129,7 +131,7 @@ def value(e, env, line):
         if abs(v.numerator) > MAX_NUMBER or v.denominator > MAX_NUMBER:
             raise Expected("a number in the state gets larger than 2^64", line)
         return v
-    return {"=": lambda: l == r, "!=": lambda: l != r, "<": lambda: l < r, "<=": lambda: l <= r,
+    return {"in": lambda: l in r, "=": lambda: l == r, "!=": lambda: l != r, "<": lambda: l < r, "<=": lambda: l <= r,
             ">": lambda: l > r, ">=": lambda: l >= r}[op]()
 
 
@@ -142,6 +144,8 @@ def amount(e, env, point):
         return point[e[1]] if e[1] in point else env[e[1]]
     if kind == "idx":
         return env[key(e, env, 0)]
+    if kind == "call":
+        return value(e, env, 0)
     if kind == "neg":
         return -amount(e[1], env, point)
     op, l, r = e[1], amount(e[2], env, point), amount(e[3], env, point)
@@ -213,7 +217,7 @@ def gen_rules(rng):
         indexed["slot"] = ("slot[i] = i + 1 for i in %d..%d" % (lo, hi),
                            {"slot[%d]" % i: Fraction(i + 1) for i in range(lo, hi + 1)})
     # the parameters of the move being made: numbers (in lo..hi), players, and yes/no
-    scope = {"nums": [], "players": [], "bools": []}
+    scope = {"nums": [], "players": [], "bools": [], "sets": []}
 
     def player_expr(in_move, d=1):
         options = players + scope["players"] * 2 + (["me"] * 2 if in_move else []) + (["other"] if in_move and two else []) + \
@@ -231,6 +235,8 @@ def gen_rules(rng):
                                     else ("num", Fraction(rng.randint(0, hi)))])
         if r < 0.35 and scope["nums"]:
             return ("id", rng.choice(scope["nums"]))
+        if r < 0.45 and scope["sets"]:
+            return ("call", "size", ("id", rng.choice(scope["sets"])))
         return ("id", rng.choice(ints)) if ints and rng.random() < 0.6 else ("num", Fraction(rng.randint(0, 4)))
 
     def num_expr(d, in_move=True):
@@ -242,7 +248,8 @@ def gen_rules(rng):
 
     def bool_expr(d, in_move):
         options = ["lit", "cmp"] + (["var"] * 2 if bools or scope["bools"] else []) + (["phase"] if phases else []) + \
-            (["me"] if in_move else []) + (["seen"] if "seen" in indexed else []) + (["who"] if scope["players"] else [])
+            (["me"] if in_move else []) + (["seen"] if "seen" in indexed else []) + (["who"] if scope["players"] else []) + \
+            (["member"] * 2 + ["same"] if scope["sets"] else [])
         if d > 0:
             options += ["not", "and", "or"]
         kind = rng.choice(options)
@@ -252,6 +259,10 @@ def gen_rules(rng):
             return ("id", rng.choice(bools + scope["bools"]))
         if kind == "seen":
             return ("idx", "seen", [player_expr(in_move), player_expr(in_move)])
+        if kind == "member":
+            return ("bin", "in", player_expr(in_move), ("id", rng.choice(scope["sets"])))
+        if kind == "same":
+            return ("bin", rng.choice(["=", "!="]), ("id", rng.choice(scope["sets"])), ("id", rng.choice(scope["sets"])))
         if kind == "who":
             return ("bin", rng.choice(["=", "!="]), ("id", rng.choice(scope["players"])), player_expr(in_move))
         if kind == "cmp":
@@ -388,9 +399,9 @@ def gen_rules(rng):
         m = Move(rng.choice(["go", "stop", "up", "down", "wait", "left", "right", "pass", "take", "fold"]), who, rng.random() < 0.75,
                  rng.choice(["", "", "", "the %s move" % rng.choice(["first", "last", "odd"]), "a < b & c"]))
         # parameters, in scope while the move is made
-        scope.update(nums=[], players=[], bools=[])
+        scope.update(nums=[], players=[], bools=[], sets=[])
         if rng.random() < 0.3:
-            for name in rng.sample(["k", "q", "f"], rng.randint(1, 2)):
+            for name in rng.sample(["k", "q", "f", "g", "h"], rng.randint(1, 2)):
                 if name == "k":
                     a = rng.randint(lo, hi - 1)
                     m.params.append(("k", "%d..%d" % (a, a + 1), [(str(i), Fraction(i)) for i in (a, a + 1)]))
@@ -400,6 +411,10 @@ def gen_rules(rng):
                     scope["players"].append("q")
                     if rng.random() < 0.3:
                         m.players = ["q"]
+                elif name in ("g", "h"):
+                    subsets = [c for size in range(len(players) + 1) for c in itertools.combinations(players, size)]
+                    m.params.append((name, "subsets of players", [("+".join(c) or "none", frozenset(c)) for c in subsets]))
+                    scope["sets"].append(name)
                 else:
                     words = rng.choice([["yes", "no"], ["true", "false"], ["no"]])
                     m.params.append(("f", ", ".join(words), [(w, w in ("yes", "true")) for w in words]))
@@ -430,7 +445,7 @@ def gen_rules(rng):
         if unknowns and rng.random() < 0.35:
             condition_node(m)
         moves.append(m)
-    scope.update(nums=[], players=[], bools=[])
+    scope.update(nums=[], players=[], bools=[], sets=[])
     # usually a way to end the game for every player, so that most games end
     if rng.random() < 0.85:
         m = Move("quit", list(players), rng.random() < 0.6, "")

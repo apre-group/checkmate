@@ -76,7 +76,7 @@ export function highlightRules(text: string, errorLine: number): string {
     const players = new Set<string>();
     for (const m of text.matchAll(/^players\s*:([^#\n]*)/gm)) m[1].split(',').forEach(p => players.add(p.trim()));
     const WORDS = new Set(['and', 'or', 'not', 'me', 'other', 'yes', 'no', 'true', 'false', 'if', 'then', 'else', 'try', 'catch', 'when', 'for', 'in',
-                           'prev', 'next', 'players']);
+                           'prev', 'next', 'size', 'subsets', 'of', 'players']);
     const expression = (s: string) => s.split(/(\d+(?:\.\d+)?|[A-Za-z_]\w*)/).map((p, i) =>
         i % 2 === 0 ? esc(p) : /^\d/.test(p) ? span('h-num', p) : WORDS.has(p) ? span('h-key', p)
             : players.has(p) ? span('h-player', p) : span('h-const', p)).join('');

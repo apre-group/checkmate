@@ -1,0 +1,127 @@
+# Lightning routing from A over I to B, as examples/key_examples/routing_game-three.py models it.
+# B shares the hash of a secret with A; A locks a contract (an HTLC) to I, and I one to B. Each contract has an amount,
+# a time out, and the hash of a secret that unlocks it; then the contracts are unlocked, or expire.
+players: A, I, B
+constants: m, f, a_A_A, a_A_I, a_I_I  # the amount to B, the fee of I, and wrong amounts a_<first deviator>_<locker>
+infinitesimals: epsilon, rho  # the cost of a contract that expires, and what A and B gain from the trade
+initial: rho > 0
+initial: epsilon > 0
+initial: f > 0
+initial: m > 0
+initial: a_A_A != m + f
+initial: a_A_A >= 0
+initial: a_A_I >= 0
+initial: a_I_I != m
+initial: a_I_I >= 0
+
+start: B
+state: phase = start, deviator = None
+# the contract that p can unlock (A has none): null, locked, unlocked or expired
+state: contract[p] = null for p in players
+# who locked the contract to p with a wrong amount first (None: the right amount)
+state: wrong[p] = None for p in players
+# the time outs: order[0] expires first; due[p] is p's place in it
+state: order[i] = none for i in 0..2
+state: due[p] = 0 for p in players
+# the secrets: B has one, and A and I lock with the hash of B's, or of the one of a player before, or of a new one of
+# their own; rep[p] is the player whose secret p locked with, and knows[p][q] whether p knows the secret of rep q
+state: rep[p] = p for p in players
+state: hashed[p] = p = B for p in players
+state: knows[p][q] = p = B and q = B for p, q in players
+# sharing secrets: ignored[p][q] whether p has given up sharing the secret of rep q, last the player who shared last
+# (who cannot share again right away), first whether B moves first after the locking, shared whether B has shared
+state: ignored[p][q] = no for p, q in players
+state: last = none, first = no, shared = no
+
+payoff:
+  # I's contract, locked by A
+  if contract[I] = unlocked and wrong[I] = None
+    pay I: m + f, A: -m - f
+  if contract[I] = unlocked and wrong[I] = A
+    pay I: a_A_A, A: -a_A_A
+  if contract[I] = expired or contract[I] = locked
+    pay A: -epsilon
+  # B's contract, locked by I: unlocking it means B sends the goods
+  if contract[B] = unlocked
+    pay B: rho - m, A: rho + m + f
+  if contract[B] = unlocked and wrong[B] = None
+    pay B: m, I: -m
+  if contract[B] = unlocked and wrong[B] = A
+    pay B: a_A_I, I: -a_A_I
+  if contract[B] = unlocked and wrong[B] = I
+    pay B: a_I_I, I: -a_I_I
+  if contract[B] = expired or contract[B] = locked
+    pay I: -epsilon
+  # B has shared a secret, which is proof enough that B has to send the goods
+  if contract[B] != unlocked and shared
+    pay B: rho - m, A: rho + m + f
+
+honest move S_H by B  # shares the hash of the secret with A
+  if phase = start
+  set phase = locking
+  next A
+
+move J by B  # ignores the trade
+  if phase = start
+  end
+
+# Locking: the next player's contract, with the amount (dev: None for the right one, otherwise the first player who
+# deviated), the place s of its time out, and the secret j whose hash locks it (new: one of the player's own).
+# After A comes I; after I, the unlocking starts with B.
+honest move L(dev: None, s: 2..2, j: B) by A
+  if phase = locking
+  set order[s] = me, due[me] = s, contract[next(me)] = locked, hashed[me] = yes, rep[me] = j
+  next I
+
+honest move L(dev: None, s: 1..1, j: B) by I
+  if phase = locking and deviator = None and order[s] = none
+  set order[s] = me, due[me] = s, contract[next(me)] = locked, hashed[me] = yes, rep[me] = j, phase = unlocking, first = yes
+  set if order[i] = none and i != s then order[i] = B, due[B] = i for i in 0..2
+  next B
+
+move L(dev: None, A, I, s: 0..2, j: B, A, I, new) by A, I
+  if phase = locking and order[s] = none
+  if not (dev = None and j = B and (me = A and s = 2 or me = I and s = 1))  # (the honest moves above)
+  if (dev = None and deviator = None) or (dev != None and (dev = deviator or (deviator = None and dev = me)))
+  if j = new or (hashed[j] and rep[j] = j)
+  set order[s] = me, due[me] = s, contract[next(me)] = locked, wrong[next(me)] = dev, deviator = dev, hashed[me] = yes
+  set if j = new then rep[me] = me, knows[me][me] = yes else rep[me] = j
+  set if me = I then phase = unlocking, first = yes
+  set if me = I and order[i] = none and i != s then order[i] = B, due[B] = i for i in 0..2
+  next next(me)
+
+move I_L by A, I  # ignores locking
+  if phase = locking
+  end
+
+# Unlocking: who moves next is, in the order of the time outs, the first player who can unlock their contract; if
+# nobody can, the first one who can share a secret; if nobody can, the game ends and the locked contracts expire (see
+# payoff:). The moves say so in their conditions, and next tries the players in that order.
+honest move U by I, B  # unlocks the contract, and so tells the secret to the player before
+  if phase = unlocking and contract[me] = locked and knows[me][rep[prev(me)]]
+  set contract[me] = unlocked, knows[prev(me)][rep[prev(me)]] = yes, last = none, first = no
+  next try order[0] catch try order[1] catch order[2] or end
+
+move I_U by I, B  # lets the contract expire, and with it those that expire before it
+  if phase = unlocking and contract[me] = locked and knows[me][rep[prev(me)]]
+  set contract[me] = expired, last = none, first = no
+  set if due[p] < due[me] and contract[p] = locked then contract[p] = expired for p in players
+  next try order[0] catch try order[1] catch order[2] or end
+
+# Shares the secrets of reps A, I and B with the players in a, i and b. A secret is worth sharing if the player knows
+# it, has not given it up, and it still locks a contract, and it is shared only with players who do not know it.
+# Sharing with nobody is a move too; whoever shares gives up sharing the secrets they know.
+move S_S(a: subsets of players, i: subsets of players, b: subsets of players) by A, I, B
+  if phase = unlocking and last != me
+  # (B first after the locking; the player who can unlock; or, if nobody can, one with a secret worth sharing)
+  if first or (contract[me] = locked and knows[me][rep[prev(me)]]) or (not (contract[I] = locked and knows[I][rep[A]]) and not (contract[B] = locked and knows[B][rep[I]]) and (knows[me][A] and not ignored[me][A] and rep[A] = A and (rep[A] = A and contract[I] = locked or rep[I] = A and contract[B] = locked) and not (knows[I][A] and knows[B][A]) or knows[me][I] and not ignored[me][I] and rep[I] = I and (rep[A] = I and contract[I] = locked or rep[I] = I and contract[B] = locked) and not (knows[A][I] and knows[B][I]) or knows[me][B] and not ignored[me][B] and (rep[A] = B and contract[I] = locked or rep[I] = B and contract[B] = locked) and not (knows[A][B] and knows[I][B])))
+  if size(a) = 0 or (knows[me][A] and not ignored[me][A] and rep[A] = A and (rep[A] = A and contract[I] = locked or rep[I] = A and contract[B] = locked) and not me in a and not (A in a and knows[A][A]) and not (I in a and knows[I][A]) and not (B in a and knows[B][A]))
+  if size(i) = 0 or (knows[me][I] and not ignored[me][I] and rep[I] = I and (rep[A] = I and contract[I] = locked or rep[I] = I and contract[B] = locked) and not me in i and not (A in i and knows[A][I]) and not (I in i and knows[I][I]) and not (B in i and knows[B][I]))
+  if size(b) = 0 or (knows[me][B] and not ignored[me][B] and (rep[A] = B and contract[I] = locked or rep[I] = B and contract[B] = locked) and not me in b and not (A in b and knows[A][B]) and not (I in b and knows[I][B]) and not (B in b and knows[B][B]))
+  set if x in a then knows[x][A] = yes for x in players
+  set if x in i then knows[x][I] = yes for x in players
+  set if x in b then knows[x][B] = yes for x in players
+  set if knows[me][q] then ignored[me][q] = yes for q in players
+  set if me = B and size(a) + size(i) + size(b) > 0 then shared = yes
+  set last = me, first = no
+  next try order[0] catch try order[1] catch order[2] or end

@@ -190,8 +190,10 @@ An index that is not one of those declared is an error.
 `set`, `pay` and `payoff:` lines can end with `for` too, which repeats the line for each value: `set contract[p] = expired for p in players`, `set if contract[p] = locked then contract[p] = expired for p in players`, `pay p: share[p] for p in players`, and in `payoff:`, `if contract[p] = unlocked for p in players` with `pay p: m, prev(p): -m` below it.
 As always, every copy is computed from the state before the move (in `payoff:`, from the state at the end).
 
-A move can have parameters, `move NAME(PARAM: values, ...) by PLAYER, ...`, where the values are `players`, `N..M`, or names (`move lock(t: 1..2, mark: none, some) by A`).
+A move can have parameters, `move NAME(PARAM: values, ...) by PLAYER, ...`, where the values are `players`, `N..M`, names (`move lock(t: 1..2, mark: none, some) by A`), or `subsets of players`.
 It stands for a move for each combination of values, named after them (`lock_1_none`, `lock_1_some`, `lock_2_none`, ...), in which the parameters are those values: they can be used in the move's lines, and after `by`.
+A subset is named after its players joined by `+`, or `none` if it is empty (`share_A+B`, `share_none`); `PLAYER in S` says whether a player is in a set, `size(S)` how many are, and two sets compare with `=` and `!=`, as in `move share(to: subsets of players) by A` with `if not me in to and size(to) > 0`.
+`examples/readable/routing.rules` uses all of these for the routing game of `examples/key_examples/routing_game-three.py`, whose tree it gives up to the names of the locking and sharing moves (13418 leaves).
 
 In a move by several players, `me` is the player who moves, and in a game of two players, `other` is the other one.
 The tree has a node wherever a player moves: its branches are the moves of that player that are possible, in the order of the rules, and the payoff at a leaf is the sum of everything paid on the way, simplified.
