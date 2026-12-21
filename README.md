@@ -129,7 +129,7 @@ CheckMate treats a file as JSON if it starts with `{`, and as the compact format
 
 Instead of writing the tree, a game can be described by its rules: who may make which move when, how it changes the state of the game and the payoffs, and who moves next.
 `scripts/rules.mjs GAME.rules [OUTPUT]` plays out every possible way the game can go and writes the tree in the compact format; the web page does this as you type.
-Rules describe games without condition nodes only: they cannot declare unknown constants or infinitesimals, and every `if` is decided from the state while the tree is built, so the tree has no condition nodes. For a [conditional game](#conditional-games-cefgs), write its tree in the compact format or in JSON.
+Every `if` is decided from the state while the tree is built; [conditional games](#conditional-games-cefgs) get their condition nodes from `when` (see [Condition nodes in rules](#condition-nodes-in-rules) below).
 Here is the centipede game of `examples/readable/centipede.rules`, which gives a tree of 7 leaves:
 
 ```
@@ -155,19 +155,84 @@ honest move pass by Ann, Bob  # the last round: they share the pile
   end
 ```
 
-The `players:`, `constants:`, `infinitesimals:`, `initial:` and property constraint lines are as in the compact format, and are copied into the tree.
-`start: PLAYER` says who moves first (by default the first player), and `state: NAME = value, ...` lists what the game keeps track of: `yes`/`no`, numbers, or names (such as `phase = open`).
-Each move starts with `move NAME by PLAYER, ...`, or `honest move ...` for a move of the honest play, and has lines indented below it:
+The `players:`, `constants:`, `infinitesimals:`, `unknown_constants:`, `unknown_infinitesimals:`, `initial:`, property constraint and `honest_utility:` lines are as in the compact format, and are copied into the tree.
+`start: PLAYER` says who moves first (by default the first player), and `state: NAME = value, ...` lists what the game keeps track of: `yes`/`no`, numbers, names (such as `phase = open`), or amounts (such as `price = R + fee`).
+Each move starts with `move NAME by PLAYER, ...`, or `honest move ...` for a move of the honest play, and has lines indented below it (a name has letters, digits and `_`, and after the first character also `+` and `-`, as in `U+`):
 - `if CONDITION`: the move is possible only when the condition holds (several `if` lines must all hold); conditions use `=`, `!=`, `<`, `<=`, `>`, `>=`, `and`, `or`, `not`, `+`, `-`, `*`, `/` and parentheses,
 - `set NAME = value, ...`: changes the state (all values are computed from the state before the move),
-- `pay PLAYER: amount, ...`: adds the amount, an expression over constants, infinitesimals and numbers in the state (before the move), to the player's payoff,
-- `next PLAYER` (any expression that gives a player) or `end`.
+- `set if CONDITION then NAME = value, ... else NAME = value, ...`: changes the state depending on a condition over the state and the player who moves, such as `set if me = Ann then n = n + 2, done = yes else n = n + 1`; the `else` part can be left out, or be another `if` (`else if CONDITION then ...`), and only the values of the branch taken are computed,
+- `pay PLAYER: amount, ...`: adds the amount, an expression over constants, infinitesimals and numbers in the state (before the move), to the player's payoff (the player can be any expression that gives one, such as `prev(me)`); an amount can be divided by a number, and in a game with condition nodes or unknown constants also by a product of constants (`bid / price`), but not by a sum (CheckMate reads `/` only in those games),
+- `next PLAYER` (any expression that gives a player), `next PLAYER or end`, or `end`: after `next PLAYER or end`, the game ends if none of the moves of that player is possible (computed from the state after the move), and goes on with them otherwise.
+  Instead of a player, `next` can name several in turn, `try PLAYER catch PLAYER` (where `catch` can be followed by `try` again, as in `next try Bob catch try Carol catch Ann`): the first of them who has a possible move moves next; if none has, it is the last one (or the end, with `or end`).
+
+A `payoff:` section adds to the payoff at every leaf, computed from the state at the end of the play, on top of everything paid on the way:
+
+```
+payoff:
+  pay Ann: -fee                    # at every leaf
+  if contract = unlocked           # at the leaves where the condition holds
+    pay Bob: amount, Ann: -amount
+```
+
+Its lines are `pay PLAYER: amount, ...` and `if CONDITION` with `pay` lines indented below it, where amounts and conditions are as in moves, except that `me` and `other` are not allowed (nobody moves at the end of the game).
+
+State can be indexed by players or numbers, declared on a `state:` line of its own with `for`:
+
+```
+state: contract[p] = null for p in players         # contract[A], contract[B], ...
+state: knows[p][q] = p = q for p, q in players     # each player knows their own secret
+state: slot[i] = 0 for i in 0..2                   # slot[0], slot[1], slot[2]
+```
+
+`for` takes one or more names, each followed by `in players` or `in N..M` (`for p in players, i in 0..2`), and each name is an index of the state once; the value can use them.
+Indexed state is read and set with an index that is any expression giving a player or a number, as in `if contract[me] = locked`, `set knows[next(me)][me] = yes` or `pay A: slot[round] * m`; `prev(PLAYER)` and `next(PLAYER)` give the player before and after one, in the order of `players:` and around the end.
+An index that is not one of those declared is an error.
+`set`, `pay` and `payoff:` lines can end with `for` too, which repeats the line for each value: `set contract[p] = expired for p in players`, `set if contract[p] = locked then contract[p] = expired for p in players`, `pay p: share[p] for p in players`, and in `payoff:`, `if contract[p] = unlocked for p in players` with `pay p: m, prev(p): -m` below it.
+As always, every copy is computed from the state before the move (in `payoff:`, from the state at the end).
+
+A move can have parameters, `move NAME(PARAM: values, ...) by PLAYER, ...`, where the values are `players`, `N..M`, names (`move lock(t: 1..2, mark: none, some) by A`), or `subsets of players`.
+It stands for a move for each combination of values, named after them (`lock_1_none`, `lock_1_some`, `lock_2_none`, ...), in which the parameters are those values: they can be used in the move's lines, and after `by`.
+A subset is named after its players joined by `+`, or `none` if it is empty (`share_A+B`, `share_none`); `PLAYER in S` says whether a player is in a set, `size(S)` how many are, and two sets compare with `=` and `!=`, as in `move share(to: subsets of players) by A` with `if not me in to and size(to) > 0`.
+`examples/readable/routing.rules` uses all of these for the routing game of `examples/key_examples/routing_game-three.py`, whose tree it gives up to the names of the locking and sharing moves (13418 leaves).
+`examples/readable/closing.rules` gives the closing game of `examples/key_examples/closing_game.py`: the tree of `closing_game-supertree.json` with its eight subtrees in place (147 leaves).
+The games with condition nodes `devcon_auction`, `fAsset-simplified-minting` and `makerDAO` of `examples/conditional_actions` are in `examples/readable` as rules too, and give the same trees as their JSON files.
+
+An amount in the state is an expression over constants, infinitesimals and numbers, such as `state: tab = (art + dart) * (1 + fee)` or `set bid[me] = bid_1, left = left - bid_1`.
+It can be paid (`pay me: left / price`), used after `when`, and used in other amounts, all with its constants filled in; an `if` cannot compare it, as its value is not known while the tree is built.
+An amount can use an unknown constant only once it is revealed, by a condition node on the way or by the one after the move that sets it, and can be divided by constants only where payoffs can; it is an error if one gets more than 1000 terms, or a number in it larger than 2^64.
+`examples/readable/devcon_auction.rules` keeps the bids as amounts, and `examples/readable/makerDAO.rules` the tab of the auction.
 
 In a move by several players, `me` is the player who moves, and in a game of two players, `other` is the other one.
 The tree has a node wherever a player moves: its branches are the moves of that player that are possible, in the order of the rules, and the payoff at a leaf is the sum of everything paid on the way, simplified.
 The honest histories are the plays along honest moves from the start; where several honest moves are possible, each gives an honest history.
-It is an error if a player who moves has no possible move, if two possible moves have the same name, if the honest play reaches a player without a possible honest move, if a number in the state gets larger than 2^64, or if the game does not end within 100 moves; errors name the line of the rules.
+It is an error if a player who moves has no possible move (unless the move before says `or end`, or `try` names a player who has one), if two possible moves have the same name, if the honest play reaches a player without a possible honest move, if a number in the state gets larger than 2^64, or if the game does not end within 100 moves; errors name the line of the rules.
 A comment after a move describes it, as a comment after a branch does in the compact format.
+
+#### Condition nodes in rules
+
+What happens after a move can depend on unknown constants, revealed by a condition node right after the move:
+
+```
+unknown_constants: price, cost
+
+honest move sell by Ann
+  pay Ann: fee                 # in every case
+  reveal price                 # optional: unknowns revealed at the condition node, besides those after when
+  when up: price > n * cost    # a condition, named up; n is a number in the state
+    pay Ann: price - cost
+    set market = up
+    next Bob
+  when price <= n * cost
+    next try Carol catch Bob or end
+```
+
+gives `honest sell -> ? reveals price` with the conditions `if up: price > 2 * cost -> Bob` and `if price <= 2 * cost -> Carol` (where `n` is 2) below it.
+- `when [NAME:] CONDITION` starts a case of the move: a condition of the condition node, with lines of its own indented below it (`set`, `pay`, and `next` or `end`). The lines of the move itself (`if`, `set`, `pay`, `reveal`) go before its first `when` and apply in every case; the move's own `set`s come first, then those of the case, all computed from the state before the move.
+- A condition compares sums of constants, infinitesimals, and numbers and amounts in the state (filled in when the tree is built), with `=`, `!=`, `<`, `<=`, `>`, `>=`, `and`, `or`, `not` and `yes`/`no`; it is written into the tree as CheckMate reads it (with `&`, `|`, `!`).
+- `next PLAYER when CONDITION, ...` is short for cases that differ only in what comes next: each part is `PLAYER when [NAME:] CONDITION`, where the player can be followed by `or end` or be a `try ... catch ...`, or `end when [NAME:] CONDITION`.
+- `reveal NAME, ...` without any `when` gives a condition node with the single condition `true`.
+- A case cannot have `if` lines, nor a condition node of its own: a further condition node needs another move first. Later moves can only depend on a case through the state, such as `set market = up` above, as an `if` cannot use unknowns (an amount in the state can, once they are revealed, but an `if` cannot compare amounts).
+- The honest histories continue in every case, and the unknowns in the conditions and after `reveal` are revealed at the condition node; it is an error if a payoff at the end of a play uses an unknown that is not revealed by then. That the conditions of a condition node exclude each other and cover all cases is left to [CheckMate's validation](#validation).
 
 ### Validation
 

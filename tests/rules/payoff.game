@@ -1,0 +1,9 @@
+players: A, B
+constants: m, fee
+infinitesimals: eps
+
+A
+  honest lock -> B
+    honest unlock -> A: -fee - 2 * m, B: 2 * m
+    wait -> A: -fee - eps, B: 0
+  skip -> A: -fee, B: 0

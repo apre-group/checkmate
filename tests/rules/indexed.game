@@ -1,0 +1,27 @@
+players: A, I, B
+constants: m
+infinitesimals: eps
+
+A
+  honest lock_1 -> I
+    honest lock_1 -> B
+      honest unlock -> I
+        honest unlock -> A: -m, I: 0, B: m
+        wait -> A: 0, I: -m, B: m
+      wait -> A: 0, I: -eps, B: 0
+    skip -> A: 0, I: 0, B: 0
+    wait -> A: 0, I: 0, B: 0
+  honest lock_2 -> I
+    honest lock_1 -> B
+      honest unlock -> I
+        honest unlock -> A: -m, I: 0, B: m
+        wait -> A: 0, I: -m, B: m
+      wait -> A: 0, I: -eps, B: 0
+    honest lock_2 -> B
+      honest unlock -> I
+        honest unlock -> A: -m, I: 0, B: m
+        wait -> A: 0, I: -m, B: m
+      wait -> A: 0, I: -eps, B: 0
+    skip -> A: 0, I: 0, B: 0
+    wait -> A: 0, I: 0, B: 0
+  skip -> A: 0, I: 0, B: 0

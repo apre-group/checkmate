@@ -22,12 +22,25 @@ A
 const RULES = `players: Ann, Bob
 constants: coin
 state: round = 1
+state: seen[p] = no for p in players
 
 honest move pass by Ann, Bob  # lets the pile grow
   if round < 6 and not done
-  set round = round + 1
+  set if me = Ann then round = round + 1 else round = round
   pay me: coin, Bob: 2 * coin
-  next other
+  next try other catch me or end
+  reveal coin
+  when big: coin > round
+    end
+`;
+
+const PARAMETERS = `players: Ann
+move lock(slot: 0..2) by Ann
+  set seen[next(me)] = yes
+  end
+move share(to: subsets of players) by Ann
+  if Ann in to and size(to) > 1
+  end
 `;
 
 test('the highlighted text is the text, with a newline at the end', () => {
@@ -49,12 +62,24 @@ test('the compact format', () => {
 
 test('rules', () => {
     const html = highlightRules(RULES, 0);
-    for (const word of ['move', 'by', 'if', 'set', 'pay', 'next', 'and', 'not', 'me', 'other'])
+    for (const word of ['move', 'by', 'if', 'set', 'pay', 'next', 'and', 'not', 'me', 'other', 'end', 'then', 'else', 'try', 'catch', 'reveal', 'when'])
         assert.ok(classes(html, word).includes('h-key'), word);
     assert.deepEqual(classes(html, 'pass'), ['h-action']);
     assert.ok(classes(html, 'Bob').every(c => c === 'h-player'));
-    assert.deepEqual(classes(html, 'coin'), ['h-const', 'h-const', 'h-const']);
+    assert.deepEqual(classes(html, 'coin'), Array(5).fill('h-const'));
     assert.deepEqual(classes(html, '6'), ['h-num']);
+});
+
+test('rules: indexed state and moves with parameters', () => {
+    const html = highlightRules(RULES, 0), params = highlightRules(PARAMETERS, 0);
+    assert.equal(unhighlight(params), PARAMETERS + '\n');
+    for (const word of ['for', 'in', 'players']) assert.ok(classes(html, word).includes('h-key'), word);
+    for (const word of ['subsets', 'of', 'in', 'size']) assert.ok(classes(params, word).includes('h-key'), word);
+    assert.deepEqual(classes(params, 'lock'), ['h-action']);
+    assert.deepEqual(classes(params, 'slot'), ['h-const']);
+    assert.deepEqual(classes(params, '2'), ['h-num']);
+    assert.deepEqual(classes(params, 'next'), ['h-key']);
+    assert.deepEqual(classes(params, 'Ann'), ['h-player', 'h-player', 'h-player', 'h-player']);
 });
 
 test('the line of an error is marked', () => {

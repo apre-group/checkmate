@@ -1,0 +1,124 @@
+# Closing a payment channel, as in examples/key_examples/closing_game.py: the tree of
+# closing_game-supertree.json with its eight subtrees in place. A closes the channel on her own (H),
+# closes it with an old state (D), or proposes to close it together, honestly (C_h) or with c more
+# for herself (C_c). Before the channel is closed, either player can propose one update of the
+# channel (U+ moves p_A from A to B, U- moves p_B from B to A), which the other can accept (A).
+players: A, B
+infinitesimals: alpha, epsilon, rho
+constants: a, b, c, f, d_A, d_B, p_A, p_B
+initial: alpha > epsilon
+initial: epsilon > rho
+initial: rho > 0
+initial: a > 0
+initial: b > 0
+initial: c > 0
+initial: f > 0
+initial: d_A > 0
+initial: d_B > 0
+initial: p_A > 0
+initial: p_B > 0
+initial: a >= d_B
+initial: b >= d_A
+initial: a >= p_B
+initial: b >= p_A
+initial: b >= c
+weak_immunity: a >= f
+weak_immunity: b >= f
+weaker_immunity: a >= f
+weaker_immunity: b >= f
+collusion_resilience: a + d_A - p_B >= f
+collusion_resilience: b + d_B - p_A >= f
+practicality: a + d_A - p_B >= f
+practicality: b + d_B - p_A >= f
+practicality: c != p_A
+
+start: A
+# phase: start, open (a closing is proposed), punish (after D)
+# update: none, plus (U+) or minus (U-); last: the kind of the move before (ign, upd, acc)
+# shifted: the leaf counts the update (signing, both ignoring, punishing)
+state: phase = start, cheat = no, update = none, accepted = no, last = none, shifted = no, signed = no
+
+honest move H by A, B  # closes the channel on their own, with the latest state
+  if phase != punish
+  pay me: alpha - epsilon, other: alpha
+  end
+
+move C_h by A  # proposes to close the channel together
+  if phase = start
+  set phase = open
+  next B
+
+move D by A, B  # closes the channel with an old state
+  if phase != punish
+  set phase = punish
+  next other
+
+move C_c by A  # proposes to close the channel together, with c more for A
+  if phase = start
+  set phase = open, cheat = yes
+  next B
+
+move U+ by A, B  # proposes an update: p_A from A to B
+  if phase = open and update = none
+  set update = plus, last = upd
+  next other
+
+move U- by A, B  # proposes an update: p_B from B to A
+  if phase = open and update = none
+  set update = minus, last = upd
+  next other
+
+move A by A, B  # accepts the update
+  if phase = open and last = upd
+  set accepted = yes, last = acc
+  next other
+
+move I by A, B  # ignores
+  if phase = open and last != ign
+  set last = ign
+  next other
+
+move I by A, B  # ignores after the other did: the money stays locked
+  if phase = open and last = ign
+  set shifted = yes
+  pay A: -a, B: -b
+  end
+
+move S by B  # signs the closing
+  if phase = open
+  set shifted = yes, signed = yes
+  pay A: alpha, B: alpha
+  end
+
+# after D: the other player lets it be (I) or punishes (P)
+move I by B
+  if phase = punish
+  pay A: d_A + alpha - epsilon, B: alpha - d_A
+  end
+
+move I by A
+  if phase = punish
+  pay A: alpha - d_B, B: d_B + alpha - epsilon
+  end
+
+move P by B
+  if phase = punish
+  set shifted = yes
+  pay A: -a, B: a - f + alpha
+  end
+
+move P by A
+  if phase = punish
+  set shifted = yes
+  pay A: b - f + alpha, B: -b
+  end
+
+payoff:
+  if cheat and signed
+    pay A: c, B: -c
+  if accepted
+    pay A: rho, B: rho
+  if accepted and shifted and update = plus
+    pay A: -p_A, B: p_A
+  if accepted and shifted and update = minus
+    pay A: p_B, B: -p_B

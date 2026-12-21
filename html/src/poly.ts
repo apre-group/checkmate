@@ -39,7 +39,8 @@ function gcd(a: bigint, b: bigint): bigint {
     return a || 1n;
 }
 
-// a sum of terms, each a coefficient times a product of symbols (the key: the symbols sorted, joined by *)
+// a sum of terms, each a coefficient times a product of symbols, which can divide (the key: the symbols sorted, joined
+// by *, with / before each that divides, as in a*b*/c)
 export class Poly {
     readonly terms: Map<string, Rational>;
     constructor(terms: Map<string, Rational> = new Map()) { this.terms = terms; }
@@ -60,10 +61,35 @@ export class Poly {
         let result = new Poly();
         for (const [k1, c1] of this.terms)
             for (const [k2, c2] of o.terms) {
-                const key = [...(k1 ? k1.split('*') : []), ...(k2 ? k2.split('*') : [])].sort().join('*');
-                result = result.add(new Poly(new Map([[key, c1.mul(c2)]])));
+                const powers = Poly.powers(k1);
+                for (const [x, n] of Poly.powers(k2)) powers.set(x, (powers.get(x) || 0) + n);
+                result = result.add(new Poly(new Map([[Poly.key(powers), c1.mul(c2)]])));
             }
         return result;
+    }
+    // 1 / this, for a single term other than 0 (such as 2 * price); null for a sum or 0
+    inverse(): Poly | null {
+        if (this.terms.size !== 1) return null;
+        const [[k, c]] = [...this.terms];
+        const powers = new Map([...Poly.powers(k)].map(([x, n]) => [x, -n]));
+        return new Poly(new Map([[Poly.key(powers), new Rational(c.d, c.n)]]));
+    }
+    // a term's key, such as a*a*b*/c for a^2 * b / c, and the power of each symbol in it
+    static powers(key: string): Map<string, number> {
+        const powers = new Map<string, number>();
+        for (const f of key ? key.split('*') : []) {
+            const x = f.replace(/^\//, '');
+            powers.set(x, (powers.get(x) || 0) + (f.startsWith('/') ? -1 : 1));
+        }
+        return powers;
+    }
+    static key(powers: Map<string, number>): string {
+        return [...powers].filter(([, n]) => n !== 0).sort(([x], [y]) => x < y ? -1 : x > y ? 1 : 0)
+            .flatMap(([x, n]) => Array(Math.abs(n)).fill(n > 0 ? x : '/' + x)).join('*');
+    }
+    // the symbols that occur in it
+    symbols(): Set<string> {
+        return new Set([...this.terms.keys()].flatMap(k => [...Poly.powers(k).keys()]));
     }
     // the constant this is, or null if it has symbols
     asConstant(): Rational | null {
@@ -79,8 +105,9 @@ export class Poly {
             const negative = c.n < 0n, abs = negative ? c.neg() : c;
             const number = abs.decimal();
             if (number === null) throw new Error(`the payoff has the coefficient ${c.n}/${c.d}, which has no finite decimal expansion (CheckMate needs decimals)`);
-            const factors = key ? key.split('*') : [];
-            const term = [...(abs.isOne() && factors.length ? [] : [number]), ...factors].join(' * ');
+            const factors = key ? key.split('*') : [], above = factors.filter(f => !f.startsWith('/'));
+            const term = [...(abs.isOne() && above.length ? [] : [number]), ...above].join(' * ')
+                + factors.filter(f => f.startsWith('/')).map(f => ' ' + f.replace('/', '/ ')).join('');
             text += !text ? (negative ? '-' : '') + term : (negative ? ' - ' : ' + ') + term;
         }
         return text;

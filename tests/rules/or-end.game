@@ -1,0 +1,9 @@
+players: A, B
+constants: x
+
+A
+  honest raise -> B  # raises the stake
+    honest raise -> A  # raises the stake
+      honest raise -> A: -x, B: x  # raises the stake
+      fold -> A: -x, B: 0  # gives up
+    fold -> A: -x, B: 0  # gives up

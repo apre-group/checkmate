@@ -1,0 +1,17 @@
+# for after set, pay and payoff: lines: a copy for each value
+players: A, I, B
+constants: m
+infinitesimals: eps
+state: contract[p] = locked for p in players
+state: amount[p] = 0 for p in players
+payoff:
+  pay p: 1 for p in players
+  if contract[p] = unlocked for p in players
+    pay p: amount[p] * m, prev(p): -amount[p] * m
+  if contract[p] = expired for p in players
+    pay prev(p): -eps
+honest move go by A
+  set amount[p] = 2 for p in players
+  set if p = I then contract[p] = unlocked else contract[p] = expired for p in players
+  pay q: amount[q] + 1 for q in players
+  end

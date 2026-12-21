@@ -1,0 +1,15 @@
+# next ... or end: the players raise in turn, three times at most; when nobody can raise or fold, the game ends
+players: A, B
+constants: x
+state: raises = 0
+
+honest move raise by A, B  # raises the stake
+  if raises < 3
+  set raises = raises + 1
+  pay me: -x, other: x
+  next other or end
+
+move fold by A, B  # gives up
+  if raises > 0 and raises < 3
+  pay me: -x
+  end

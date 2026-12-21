@@ -1,0 +1,75 @@
+# A vault of MakerDAO, as in examples/conditional_actions/makerDAO.py (with two bidders). The vault owner V closes
+# the vault (frob_close) or changes its collateral and debt by dink and dart (frob). Then the price of ETH changes to
+# prETH1: if the vault is unsafe, L (the dog) can bark, which starts an auction of the collateral at prAuction while the
+# price changes again, to prETH2. If the auction is profitable, the bidders B1 and B2 buy all of what is left of the
+# tab, (art + dart) * (1 + stability_fee) * (1 + chop), or some of it (bid1, bid2), one after the other.
+players: V, L, B1, B2
+constants: ink, art, lr, tip, chip, chop, stability_fee, prETH, prAuction, dink, dart, gas, bid1, bid2
+unknown_constants: prETH1, prETH2
+infinitesimals: alpha, beta
+initial: ink >= 0
+initial: art >= 0
+initial: lr > 1
+initial: tip >= 0
+initial: gas < tip
+initial: chip >= 0
+initial: chip < 1
+initial: chop >= 0
+initial: stability_fee >= 0
+initial: stability_fee < 1
+initial: prETH > 0
+initial: prETH1 > 0
+initial: prETH2 > 0
+initial: prAuction > 0
+initial: alpha > 0
+initial: beta > 0
+initial: ink * prETH > lr * art * (1.0 + stability_fee)
+initial: (ink + dink) * prETH > lr * (art + dart) * (1.0 + stability_fee)
+initial: bid1 >= 0
+initial: bid1 < (art + dart) * (1.0 + stability_fee) * (1.0 + chop)
+initial: bid2 >= 0
+initial: bid2 < (art + dart) * (1.0 + stability_fee) * (1.0 + chop) - bid1
+
+start: V
+# the tab, and what is left of it for the bidders
+state: tab = (art + dart) * (1.0 + stability_fee) * (1.0 + chop), left = tab
+
+honest move frob_close by V
+  pay V: alpha
+  end
+
+honest move frob by V
+  reveal prETH1
+  when safe: (ink + dink) * prETH1 >= lr * (1.0 + stability_fee)
+    pay V: beta
+    end
+  when unsafe: (ink + dink) * prETH1 < lr * (1.0 + stability_fee)
+    next L
+
+move no_bark by L
+  pay V: beta
+  end
+
+honest move bark by L
+  pay L: tip * prETH2 + chip * (art + dart) * (1.0 + stability_fee) * (1.0 + chop) - gas * prETH2
+  reveal prETH2
+  when non_profitable: prAuction >= prETH2
+    pay V: -(ink + dink) * prETH2 + art + dart
+    end
+  when profitable: prAuction < prETH2
+    next B1
+
+honest move buy_all by B1, B2  # what is left of the tab
+  pay V: -tab / prAuction * prETH2 + (art + dart) * (1.0 + stability_fee)
+  pay me: left / prAuction * (prETH2 - prAuction)
+  end
+
+honest move buy_some by B1
+  set left = left - bid1
+  pay B1: bid1 / prAuction * (prETH2 - prAuction)
+  next B2
+
+honest move buy_some by B2
+  pay V: -(ink + dink) * prETH2 + (art + dart) * (1.0 + stability_fee)
+  pay B2: bid2 / prAuction * (prETH2 - prAuction)
+  end
