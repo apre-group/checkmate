@@ -720,7 +720,7 @@ test('errors in the rules', () => {
     fails('players: A\nunknown_constants: x\nstate: n = 0, p = q\nhonest move go by A\n  next A when x > 0, end\n', 5, /expected next PLAYER when CONDITION/);
     fails('players: A\nunknown_constants: x\nstate: n = 0, p = q\nhonest move go by A\n  reveal n\n  end\n', 5, /n is not an unknown constant/);
     fails('players: A\nunknown_constants: x\nstate: n = 0, p = q\nhonest move go by A\n  when y > 0\n    end\n', 5, /y after when must be a constant/);
-    fails('players: A\nunknown_constants: x\nstate: n = 0, p = q\nhonest move go by A\n  if x > 0\n  end\n', 5, /x is a constant: it can only be paid or used after when/);
+    fails('players: A\nunknown_constants: x\nstate: n = 0, p = q\nhonest move go by A\n  if x > 0\n  end\n', 5, /x is a constant: it can be paid, used after when, or be part of an amount in the state/);
     fails('players: A\nstate: when = 0\nhonest move go by A\n  end\n', 2, /cannot be called when/);
     fails('players: A, B\nstate: n = 2\npayoff: pay A: 1\nhonest move go by A\n  end\n', 3, /payoff: has its lines indented below it/);
     fails('players: A, B\nstate: n = 2\npayoff:\n  pay me: 1\nhonest move go by A\n  end\n', 4, /me only makes sense in a move: nobody moves/);
@@ -758,7 +758,7 @@ test('errors while playing the game out', () => {
     fails('players: A\nunknown_constants: x\nstate: n = 0, p = q\nhonest move go by A\n  pay A: x\n  end\n', 4, /the payoff of A uses x, which is not revealed yet \(after go\)/);
     fails('players: A\nunknown_constants: x\nstate: n = 0, p = q\nhonest move go by A\n  pay A: x\n  when n = 0\n    end\n', 6, /the payoff of A uses x, which is not revealed yet/);
     fails('players: A\nunknown_constants: x\nstate: n = 0, p = q\nhonest move go by A\n  when x\n    end\n', 5, /expected a comparison after when/);
-    fails('players: A\nunknown_constants: x\nstate: n = 0, p = q\nhonest move go by A\n  when x > p\n    end\n', 5, /p is q, not a number \(at the start\)/);
+    fails('players: A\nunknown_constants: x\nstate: n = 0, p = q\nhonest move go by A\n  when x > p\n    end\n', 5, /p is q, not a number or an amount \(at the start\)/);
     fails('players: A\nunknown_constants: x\nstate: n = 0, p = q\nhonest move go by A\n  when x > 1 / 3\n    end\n', 5, /the condition has the coefficient 1\/3/);
     fails('players: A\nstate: n = 0, p = q\nhonest move go by A\n  if n = 0\n  set n = 1\n  next try A catch p\n', 6, /q is not a player \(at the start\)/);
     fails('players: A\nstate: b = yes\nhonest move go by A\n  pay A: b\n  end\n', 4, /b is true, not a number/);
@@ -786,6 +786,45 @@ test('payoffs divided by products of constants', () => {
 test('honest_utility lines are copied', () => {
     const { text } = compileRules('players: A\nhonest_utility: A: 1\nhonest move go by A\n  end\n');
     assert.ok(text.startsWith('players: A\nhonest_utility: A: 1\n'));
+});
+
+test('amounts in the state', () => {
+    // all values from the state before the move: y gets the old x
+    let { text } = compileRules('players: A, B\nconstants: c, d\nstate: x = c + 1, y = 0\nhonest move go by A\n' +
+        '  set x = x * 2 + d, y = x\n  pay A: x\n  next B\nhonest move stop by B\n  pay B: x - y, A: y / 2\n  end\n');
+    assert.equal(text.slice(text.indexOf('\nA\n') + 1), 'A\n  honest go -> B\n    honest stop -> A: 1.5 * c + 1.5, B: c + 1 + d\n');
+    // indexed, filled in after when, and with an unknown once it is revealed (also by the move's own condition node)
+    ({ text } = compileRules('players: A, B\nconstants: c\nunknown_constants: u\nstate: x[p] = c for p in players\n' +
+        'honest move go by A\n  set x[me] = u - x[B]\n  when u > 0\n    set x[B] = 2 * u\n    next B\n  when u <= 0\n    end\n' +
+        'honest move stop by B\n  when x[A] > x[B]\n    pay B: x[A] / c\n    end\n  when x[A] <= x[B]\n    end\n'));
+    assert.equal(text.slice(text.indexOf('\nA\n') + 1), `A
+  honest go -> ?
+    if u > 0 -> B
+      honest stop -> ?
+        if u - c > 2 * u -> A: 0, B: u / c - 1
+        if u - c <= 2 * u -> A: 0, B: 0
+    if u <= 0 -> A: 0, B: 0
+`);
+    // an amount that is a number after all is a number
+    ({ text } = compileRules('players: A\nconstants: c\nstate: x = c, n = 0\nhonest move go by A\n  if n = 0\n  set n = x - c + 1\n  next A\n' +
+        'honest move stop by A\n  if n = 1\n  end\n'));
+    assert.ok(text.includes('honest stop -> A: 0'));
+});
+
+test('errors with amounts in the state', () => {
+    fails('players: A\nconstants: c\nstate: x = c\nhonest move go by A\n  if x > 0\n  end\n', 5, /x is an amount \(c\): its value is not known while the tree is built, so > cannot compare it/);
+    fails('players: A\nconstants: c\nstate: x = c\nhonest move go by A\n  if x = x\n  end\n', 5, /so = cannot compare it/);
+    fails('players: A\nconstants: c\nhonest move go by A\n  if c > 0\n  end\n', 4, /c is a constant: it can be paid, used after when, or be part of an amount in the state/);
+    fails('players: A\nconstants: c\nstate: n = 0\nhonest move go by A\n  set if c > 0 then n = 1\n  end\n', 5, /c is a constant/);
+    fails('players: A\nconstants: c\nstate: x = c\nstate: s[i] = 0 for i in 0..1\nhonest move go by A\n  set s[x] = 1\n  end\n', 6, /s\[c\] is not in the state/);
+    fails('players: A\nconstants: c\nstate: x = c, n = -x\nhonest move go by A\n  next x\n', 5, /c is not a player/);
+    fails('players: A\nconstants: c\nstate: x = c, n = 0\nhonest move go by A\n  pay A: n\n  set n = size(x)\n  end\n', 6, /size\(c\): c is not a set of players/);
+    fails('players: A\nunknown_constants: u\nstate: x = u\nhonest move go by A\n  end\n', 3, /x would be an amount with u, which is not revealed yet \(at the start\)/);
+    fails('players: A, B\nunknown_constants: u, v\nstate: x = 0\nhonest move go by A\n  set x = v\n  reveal u\n  next B\nhonest move stop by B\n  end\n', 5, /x would be an amount with v, which is not revealed yet/);
+    fails('players: A\nconstants: c\nstate: x = 1 / c\nhonest move go by A\n  end\n', 3, /divided by constants in a game with condition nodes or unknown constants/);
+    fails('players: A\nconstants: a, b, c, d, e\nstate: x = 1\nhonest move go by A\n  set x = x * (a + b + c + d + e)\n  next A\n', 5, /an amount in the state gets more than 1000 terms \(after go go go go go go go go go\)/);
+    fails('players: A\nconstants: c\nstate: x = c\nhonest move go by A\n  set x = x * 1000000\n  next A\n', 5, /a number in an amount in the state gets larger than 2\^64/);
+    fails('players: A\nconstants: c\nunknown_constants: u\nstate: x = 1 / (c + 1)\nhonest move go by A\n  end\n', 4, /divided by a number other than 0 or a product of constants/);
 });
 
 test('every example compiles', () => {

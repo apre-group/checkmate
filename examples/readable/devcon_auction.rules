@@ -18,21 +18,20 @@ initial: bid_0_player_1 >= bid_0_player_0 + increment
 initial: bid_1_player_2 >= bid_0_player_1 + increment
 
 start: Player1
-# what each player bid (res: R, b01: bid_0_player_1, ...), who bid highest, what the second highest bid is,
-# and the first two in the lottery
-state: bid[p] = none for p in players
-state: top = Player0, second = res, lot1 = none, lot2 = none
+# what each player bid, who bid highest, the second highest bid, and the first two in the lottery
+state: bid[p] = 0 for p in players
+state: top = Player0, second = R, lot1 = none, lot2 = none
 
 honest move bid_reserved by Player1
-  set bid[Player0] = b00, bid[me] = res
+  set bid[Player0] = bid_0_player_0, bid[me] = R
   next Player2
 
 honest move outbid by Player1
-  set bid[Player0] = b00, bid[me] = b01, top = me, second = b00
+  set bid[Player0] = bid_0_player_0, bid[me] = bid_0_player_1, top = me, second = bid_0_player_0
   next Player2
 
 honest move bid_reserved by Player2
-  set bid[me] = res
+  set bid[me] = R
   reveal pl0, pl1, pl2
   when pl0 = 0 and pl1 = 1 and pl2 = 2
     set lot1 = Player0, lot2 = Player1
@@ -54,7 +53,7 @@ honest move bid_reserved by Player2
     end
 
 honest move outbid by Player2  # bid_1_player_2 if Player1 outbid before
-  set if bid[Player1] = b01 then bid[me] = b12 else bid[me] = b02
+  set if top = Player1 then bid[me] = bid_1_player_2 else bid[me] = bid_0_player_2
   set top = me, second = bid[top]
   reveal pl0, pl1, pl2
   when pl0 = 0 and pl1 = 1 and pl2 = 2
@@ -77,28 +76,12 @@ honest move outbid by Player2  # bid_1_player_2 if Player1 outbid before
     end
 
 payoff:
+  # a lottery ticket at the reserve price: the first in the lottery, or the second if the first won the auction
+  if p = lot1 or p = lot2 and lot1 = top for p in players
+    pay p: alpha + bid[p] - R
+  # the auction winner outside the lottery pays the second highest bid
+  if p = top and p != lot1 for p in players
+    pay p: alpha + bid[p] - second
+  # everyone else gets nothing
   if not (p = lot1 or p = top or p = lot2 and lot1 = top) for p in players
     pay p: -epsilon
-  # the winners: the value of their bid, less what they pay
-  if (p = lot1 or p = top or p = lot2 and lot1 = top) for p in players
-    pay p: alpha
-  if (p = lot1 or p = top or p = lot2 and lot1 = top) and bid[p] = res for p in players
-    pay p: R
-  if (p = lot1 or p = top or p = lot2 and lot1 = top) and bid[p] = b00 for p in players
-    pay p: bid_0_player_0
-  if (p = lot1 or p = top or p = lot2 and lot1 = top) and bid[p] = b01 for p in players
-    pay p: bid_0_player_1
-  if (p = lot1 or p = top or p = lot2 and lot1 = top) and bid[p] = b02 for p in players
-    pay p: bid_0_player_2
-  if (p = lot1 or p = top or p = lot2 and lot1 = top) and bid[p] = b12 for p in players
-    pay p: bid_1_player_2
-  # a lottery ticket costs R
-  if p = lot1 or p = lot2 and lot1 = top for p in players
-    pay p: -R
-  # the auction winner outside the lottery pays the second highest bid
-  if p = top and p != lot1 and second = res for p in players
-    pay p: -R
-  if p = top and p != lot1 and second = b00 for p in players
-    pay p: -bid_0_player_0
-  if p = top and p != lot1 and second = b01 for p in players
-    pay p: -bid_0_player_1

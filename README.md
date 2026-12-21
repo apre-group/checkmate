@@ -156,7 +156,7 @@ honest move pass by Ann, Bob  # the last round: they share the pile
 ```
 
 The `players:`, `constants:`, `infinitesimals:`, `unknown_constants:`, `unknown_infinitesimals:`, `initial:`, property constraint and `honest_utility:` lines are as in the compact format, and are copied into the tree.
-`start: PLAYER` says who moves first (by default the first player), and `state: NAME = value, ...` lists what the game keeps track of: `yes`/`no`, numbers, or names (such as `phase = open`).
+`start: PLAYER` says who moves first (by default the first player), and `state: NAME = value, ...` lists what the game keeps track of: `yes`/`no`, numbers, names (such as `phase = open`), or amounts (such as `price = R + fee`).
 Each move starts with `move NAME by PLAYER, ...`, or `honest move ...` for a move of the honest play, and has lines indented below it (a name has letters, digits and `_`, and after the first character also `+` and `-`, as in `U+`):
 - `if CONDITION`: the move is possible only when the condition holds (several `if` lines must all hold); conditions use `=`, `!=`, `<`, `<=`, `>`, `>=`, `and`, `or`, `not`, `+`, `-`, `*`, `/` and parentheses,
 - `set NAME = value, ...`: changes the state (all values are computed from the state before the move),
@@ -197,6 +197,11 @@ A subset is named after its players joined by `+`, or `none` if it is empty (`sh
 `examples/readable/closing.rules` gives the closing game of `examples/key_examples/closing_game.py`: the tree of `closing_game-supertree.json` with its eight subtrees in place (147 leaves).
 The games with condition nodes `devcon_auction`, `fAsset-simplified-minting` and `makerDAO` of `examples/conditional_actions` are in `examples/readable` as rules too, and give the same trees as their JSON files.
 
+An amount in the state is an expression over constants, infinitesimals and numbers, such as `state: tab = (art + dart) * (1 + fee)` or `set bid[me] = bid_1, left = left - bid_1`.
+It can be paid (`pay me: left / price`), used after `when`, and used in other amounts, all with its constants filled in; an `if` cannot compare it, as its value is not known while the tree is built.
+An amount can use an unknown constant only once it is revealed, by a condition node on the way or by the one after the move that sets it, and can be divided by constants only where payoffs can; it is an error if one gets more than 1000 terms, or a number in it larger than 2^64.
+`examples/readable/devcon_auction.rules` keeps the bids as amounts, and `examples/readable/makerDAO.rules` the tab of the auction.
+
 In a move by several players, `me` is the player who moves, and in a game of two players, `other` is the other one.
 The tree has a node wherever a player moves: its branches are the moves of that player that are possible, in the order of the rules, and the payoff at a leaf is the sum of everything paid on the way, simplified.
 The honest histories are the plays along honest moves from the start; where several honest moves are possible, each gives an honest history.
@@ -223,10 +228,10 @@ honest move sell by Ann
 
 gives `honest sell -> ? reveals price` with the conditions `if up: price > 2 * cost -> Bob` and `if price <= 2 * cost -> Carol` (where `n` is 2) below it.
 - `when [NAME:] CONDITION` starts a case of the move: a condition of the condition node, with lines of its own indented below it (`set`, `pay`, and `next` or `end`). The lines of the move itself (`if`, `set`, `pay`, `reveal`) go before its first `when` and apply in every case; the move's own `set`s come first, then those of the case, all computed from the state before the move.
-- A condition compares sums of constants, infinitesimals and numbers in the state (filled in when the tree is built), with `=`, `!=`, `<`, `<=`, `>`, `>=`, `and`, `or`, `not` and `yes`/`no`; it is written into the tree as CheckMate reads it (with `&`, `|`, `!`).
+- A condition compares sums of constants, infinitesimals, and numbers and amounts in the state (filled in when the tree is built), with `=`, `!=`, `<`, `<=`, `>`, `>=`, `and`, `or`, `not` and `yes`/`no`; it is written into the tree as CheckMate reads it (with `&`, `|`, `!`).
 - `next PLAYER when CONDITION, ...` is short for cases that differ only in what comes next: each part is `PLAYER when [NAME:] CONDITION`, where the player can be followed by `or end` or be a `try ... catch ...`, or `end when [NAME:] CONDITION`.
 - `reveal NAME, ...` without any `when` gives a condition node with the single condition `true`.
-- A case cannot have `if` lines, nor a condition node of its own: a further condition node needs another move first. The state cannot refer to unknown constants, so later moves can only depend on a case through the state, such as `set market = up` above.
+- A case cannot have `if` lines, nor a condition node of its own: a further condition node needs another move first. Later moves can only depend on a case through the state, such as `set market = up` above, as an `if` cannot use unknowns (an amount in the state can, once they are revealed, but an `if` cannot compare amounts).
 - The honest histories continue in every case, and the unknowns in the conditions and after `reveal` are revealed at the condition node; it is an error if a payoff at the end of a play uses an unknown that is not revealed by then. That the conditions of a condition node exclude each other and cover all cases is left to [CheckMate's validation](#validation).
 
 ### Validation

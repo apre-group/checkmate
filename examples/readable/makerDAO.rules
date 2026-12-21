@@ -31,6 +31,8 @@ initial: bid2 >= 0
 initial: bid2 < (art + dart) * (1.0 + stability_fee) * (1.0 + chop) - bid1
 
 start: V
+# the tab, and what is left of it for the bidders
+state: tab = (art + dart) * (1.0 + stability_fee) * (1.0 + chop), left = tab
 
 honest move frob_close by V
   pay V: alpha
@@ -57,19 +59,15 @@ honest move bark by L
   when profitable: prAuction < prETH2
     next B1
 
-honest move buy_all by B1
-  pay V: -(art + dart) * (1.0 + stability_fee) * (1.0 + chop) / prAuction * prETH2 + (art + dart) * (1.0 + stability_fee)
-  pay B1: (art + dart) * (1.0 + stability_fee) * (1.0 + chop) / prAuction * (prETH2 - prAuction)
+honest move buy_all by B1, B2  # what is left of the tab
+  pay V: -tab / prAuction * prETH2 + (art + dart) * (1.0 + stability_fee)
+  pay me: left / prAuction * (prETH2 - prAuction)
   end
 
 honest move buy_some by B1
+  set left = left - bid1
   pay B1: bid1 / prAuction * (prETH2 - prAuction)
   next B2
-
-honest move buy_all by B2  # what B1 left
-  pay V: -(art + dart) * (1.0 + stability_fee) * (1.0 + chop) / prAuction * prETH2 + (art + dart) * (1.0 + stability_fee)
-  pay B2: ((art + dart) * (1.0 + stability_fee) * (1.0 + chop) - bid1) / prAuction * (prETH2 - prAuction)
-  end
 
 honest move buy_some by B2
   pay V: -(ink + dink) * prETH2 + (art + dart) * (1.0 + stability_fee)

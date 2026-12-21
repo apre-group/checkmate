@@ -20,6 +20,8 @@ export interface Compiled {
 }
 
 const MAX_DEPTH = 100, MAX_LEAVES = 100000, MAX_NUMBER = 2n ** 64n;
+// the most terms an amount in the state can have (a product of sums can grow fast)
+const MAX_TERMS = 1000;
 
 // ---- expressions ---------------------------------------------------------------
 
@@ -651,14 +653,17 @@ function check(rules: Rules) {
     });
     // the values that names in the state take (e.g. phase = open), so that a misspelled one is caught
     const values = new Set<string>(rules.values);
-    const value = (e: Expr) => { if (e.k === 'id' && !state.has(e.name) && !KEYWORDS.has(e.name)) values.add(e.name); };
+    const value = (e: Expr) => { if (e.k === 'id' && !state.has(e.name) && !KEYWORDS.has(e.name) && !symbols.has(e.name)) values.add(e.name); };
     for (const c of state.values()) value(c.value);
     for (const m of rules.moves)
         for (const t of [m, ...m.cases]) for (const u of allUpdates(t.sets)) if (u.k === 'set') value(u.e);
-    const known = (name: string, line: number, me: boolean) => {
+    // `amount`: in a value of the state, which can be an amount over constants
+    const known = (name: string, line: number, me: boolean, amount = false) => {
         if ((name === 'me' || name === 'other') && !me) throw new RulesError(line, `${name} only makes sense in a move`);
         if (name === 'other' && players.length !== 2) throw new RulesError(line, 'other only makes sense with two players');
-        if (symbols.has(name)) throw new RulesError(line, `${name} is a constant: it can only be paid or used after when, not used in the state`);
+        if (symbols.has(name) && amount) return;
+        if (symbols.has(name))
+            throw new RulesError(line, `${name} is a constant: it can be paid, used after when, or be part of an amount in the state, but not decide an if or be an index`);
         if (rules.arity.has(name)) throw new RulesError(line, `${name} needs ${rules.arity.get(name) === 1 ? 'an index' : 'indices'}, as in ${name}[me]`);
         if (!state.has(name) && !players.includes(name) && !KEYWORDS.has(name) && !values.has(name))
             throw new RulesError(line, `unknown name ${name}`);
@@ -673,8 +678,8 @@ function check(rules: Rules) {
         }
     };
     // the names in a condition or a value
-    const refs = (e: Expr | null, line: number, me: boolean) => {
-        for (const n of names(e)) known(n, line, me);
+    const refs = (e: Expr | null, line: number, me: boolean, amount = false) => {
+        for (const n of names(e)) known(n, line, me, amount);
         indices(e, line, me);
     };
     // the names in an amount paid, or a side of a condition after when
@@ -682,7 +687,7 @@ function check(rules: Rules) {
         for (const n of names(e))
             if (!symbols.has(n) && !state.has(n))
                 throw new RulesError(line, rules.arity.has(n) ? `${n} needs an index, as in ${n}[A]`
-                    : `${n} ${what} must be a constant, an infinitesimal, or a number in the state`);
+                    : `${n} ${what} must be a constant, an infinitesimal, or a number or amount in the state`);
         indices(e, line, me);
     };
     // the player paid: a player, me, other, or any expression giving one, such as prev(me) or a name in the state
@@ -693,7 +698,7 @@ function check(rules: Rules) {
             throw new RulesError(line, `${who.name} is not a player`);
         refs(who, line, me);
     };
-    for (const c of state.values()) refs(c.value, c.line, false);
+    for (const c of state.values()) refs(c.value, c.line, false, true);
     const checkTail = (t: Tail) => {
         const nexts = t.next ? t.next.value.map(e => ({ value: e, line: t.next!.line })) : [];
         for (const c of nexts) refs(c.value, c.line, true);
@@ -705,7 +710,8 @@ function check(rules: Rules) {
                     throw new RulesError(u.line, n === undefined ? `${u.name} has no indices` : `${u.name} has ${n} ${n === 1 ? 'index' : 'indices'}, not ${u.args.length}`);
                 for (const a of u.args) refs(a, u.line, true);
             }
-            if (u.k !== 'for') refs(u.k === 'set' ? u.e : u.cond, u.line, true);
+            if (u.k === 'set') refs(u.e, u.line, true, true);
+            else if (u.k !== 'for') refs(u.cond, u.line, true);
         }
         for (const p of t.pays) {
             payee(p.value.who, p.line, true);
@@ -742,7 +748,7 @@ function check(rules: Rules) {
             for (const n of names(c.when!))
                 if (!symbols.has(n) && !state.has(n) && !['yes', 'no', 'true', 'false'].includes(n))
                     throw new RulesError(c.line, rules.arity.has(n) ? `${n} needs an index, as in ${n}[A]`
-                        : `${n} after when must be a constant, an infinitesimal, or a number in the state`);
+                        : `${n} after when must be a constant, an infinitesimal, or a number or amount in the state`);
             indices(c.when, c.line, true);
         }
     }
@@ -757,20 +763,37 @@ class PlayerSet {
     toString() { return this.members.length ? this.members.join('+') : 'none'; }
 }
 
-type Value = boolean | Rational | string | PlayerSet;
+// an amount is a Poly with constants or infinitesimals in it (one without them is a number, a Rational)
+type Value = boolean | Rational | string | PlayerSet | Poly;
+
+// what evaluating needs besides the state: the constants and infinitesimals, and whether amounts can be divided by them
+interface Context {
+    symbols: Set<string>;
+    divide: boolean;
+}
 
 interface Position {
     turn: string;
     state: Map<string, Value>;
     payoffs: Poly[];
+    ctx: Context;
 }
 
-function show(v: Value) { return v instanceof Rational ? v.decimal() ?? `${v.n}/${v.d}` : String(v); }
+function show(v: Value) {
+    if (v instanceof Rational) return v.decimal() ?? `${v.n}/${v.d}`;
+    if (v instanceof Poly) {
+        try { return v.toString(); } catch { return 'an amount'; }
+    }
+    return String(v);
+}
+
+// the amount as a Value: a number if it has no constants in it
+const amountValue = (p: Poly): Value => p.asConstant() ?? p;
 
 function evaluate(e: Expr, pos: Position, players: string[], line: number, where: string): Value {
     const ev = (e: Expr): Value => evaluate(e, pos, players, line, where);
     const fail = (message: string): never => { throw new RulesError(line, message + where); };
-    const number = (v: Value) => v instanceof Rational ? v : fail(`${show(v)} is not a number`);
+    const number = (v: Value) => v instanceof Rational ? v : fail(v instanceof Poly ? `${show(v)} is an amount, not a number` : `${show(v)} is not a number`);
     const bool = (v: Value) => typeof v === 'boolean' ? v : fail(`${show(v)} is not yes or no`);
     switch (e.k) {
         case 'num': return e.v;
@@ -779,9 +802,13 @@ function evaluate(e: Expr, pos: Position, players: string[], line: number, where
             if (e.name === 'yes' || e.name === 'true') return true;
             if (e.name === 'no' || e.name === 'false') return false;
             if (e.name === 'me') return pos.turn;
+            if (pos.ctx.symbols.has(e.name)) return Poly.symbol(e.name);
             if (e.name === 'other') return players.find(p => p !== pos.turn)!;
             return e.name;
-        case 'neg': return number(ev(e.e)).neg();
+        case 'neg': {
+            const v = ev(e.e);
+            return v instanceof Poly ? v.neg() : number(v).neg();
+        }
         case 'not': return !bool(ev(e.e));
         case 'index': return pos.state.get(key(e.name, e.args, pos, players, line, where))!;
         case 'set': return new PlayerSet(e.members);
@@ -801,6 +828,26 @@ function evaluate(e: Expr, pos: Position, players: string[], line: number, where
             if (e.op === 'in') {
                 if (!(r instanceof PlayerSet)) fail(`${show(r)} after in is not a set of players`);
                 return (r as PlayerSet).members.includes(l as string);
+            }
+            if (l instanceof Poly || r instanceof Poly) {
+                if (!['+', '-', '*', '/'].includes(e.op)) {
+                    const side = l instanceof Poly ? e.l : e.r, v = l instanceof Poly ? l : r;
+                    const name = side.k === 'id' ? side.name + ' ' : side.k === 'index' ? side.name + '[...] ' : '';
+                    fail(`${name}is an amount (${show(v)}): its value is not known while the tree is built, so ${e.op} cannot compare it (compare amounts after when)`);
+                }
+                const a = l instanceof Poly ? l : Poly.constant(number(l)), b = r instanceof Poly ? r : Poly.constant(number(r));
+                let v: Poly;
+                if (e.op === '/') {
+                    const inv = b.inverse();
+                    if (!inv) fail('an amount can only be divided by a number other than 0 or a product of constants, such as 2 * price, not by a sum');
+                    if (!pos.ctx.divide && inv!.symbols().size)
+                        fail('an amount can only be divided by constants in a game with condition nodes or unknown constants (CheckMate reads / only there)');
+                    v = a.mul(inv!);
+                } else v = e.op === '+' ? a.add(b) : e.op === '-' ? a.add(b.neg()) : a.mul(b);
+                for (const c of v.terms.values())
+                    if ((c.n < 0n ? -c.n : c.n) > MAX_NUMBER || c.d > MAX_NUMBER) fail('a number in an amount in the state gets larger than 2^64');
+                if (v.terms.size > MAX_TERMS) fail(`an amount in the state gets more than ${MAX_TERMS} terms`);
+                return amountValue(v);
             }
             if (e.op === '=' || e.op === '!=') {
                 if (typeof l !== typeof r || (l instanceof Rational) !== (r instanceof Rational) || (l instanceof PlayerSet) !== (r instanceof PlayerSet))
@@ -841,12 +888,14 @@ function payoff(e: Expr, pos: Position, symbols: Set<string>, line: number, wher
         case 'id': {
             if (symbols.has(e.name)) return Poly.symbol(e.name);
             const v = pos.state.get(e.name);
-            if (!(v instanceof Rational)) throw new RulesError(line, `${e.name} is ${show(v!)}, not a number${where}`);
+            if (v instanceof Poly) return v;
+            if (!(v instanceof Rational)) throw new RulesError(line, `${e.name} is ${show(v!)}, not a number or an amount${where}`);
             return Poly.constant(v);
         }
         case 'index': {
             const k = key(e.name, e.args, pos, players, line, where), v = pos.state.get(k)!;
-            if (!(v instanceof Rational)) throw new RulesError(line, `${k} is ${show(v)}, not a number${where}`);
+            if (v instanceof Poly) return v;
+            if (!(v instanceof Rational)) throw new RulesError(line, `${k} is ${show(v)}, not a number or an amount${where}`);
             return Poly.constant(v);
         }
         case 'call': {
@@ -908,8 +957,18 @@ export function compileRules(source: string): Compiled {
     for (const h of rules.header) emit(h.text, h.line);
     emit('', rules.start.line);
 
-    const initial: Position = { turn: rules.start.value, state: new Map(), payoffs: players.map(() => new Poly()) };
-    for (const [name, c] of rules.state) initial.state.set(name, evaluate(c.value, initial, players, c.line, ''));
+    const ctx: Context = { symbols, divide: conditional };
+    // an amount in the state can only use unknowns that are revealed by then
+    const revealedIn = (v: Value, k: string, line: number, revealed: Set<string>, where: string) => {
+        if (v instanceof Poly)
+            for (const s of v.symbols())
+                if (rules.unknown.has(s) && !revealed.has(s))
+                    throw new RulesError(line, `${k} would be an amount with ${s}, which is not revealed yet${where}`);
+        return v;
+    };
+    const initial: Position = { turn: rules.start.value, state: new Map(), payoffs: players.map(() => new Poly()), ctx };
+    for (const [name, c] of rules.state)
+        initial.state.set(name, revealedIn(evaluate(c.value, initial, players, c.line, ''), name, c.line, new Set(), ' (at the start)'));
 
     let leaves = 0;
     // the index of the player that p pays
@@ -951,17 +1010,18 @@ export function compileRules(source: string): Compiled {
             throw new RulesError(line, `the honest play reaches ${pos.turn}${where}, but none of their possible moves ` +
                 `(${possible.map(m => m.name).join(', ')}) is honest`);
         // changes to the state and payments of a move or a case, all from the state before the move
-        const update = (state: Map<string, Value>, us: Update[]) => {
+        // (`revealed`: the unknowns revealed by then, which amounts in the state can use)
+        const update = (state: Map<string, Value>, us: Update[], revealed: Set<string>) => {
             for (const u of us) {
                 if (u.k === 'set') {
                     const k = u.args.length ? key(u.name, u.args, pos, players, u.line, where) : u.name;
-                    state.set(k, evaluate(u.e, pos, players, u.line, where));
+                    state.set(k, revealedIn(evaluate(u.e, pos, players, u.line, where), k, u.line, revealed, where));
                     continue;
                 }
                 if (u.k === 'for') throw new Error('for is unrolled by check()');
                 const c = evaluate(u.cond, pos, players, u.line, where);
                 if (typeof c !== 'boolean') throw new RulesError(u.line, `the condition is ${show(c)}, not yes or no${where}`);
-                update(state, c ? u.yes : u.no);
+                update(state, c ? u.yes : u.no, revealed);
             }
         };
         const pay = (payoffs: Poly[], ps: Pay[]) => {
@@ -972,7 +1032,11 @@ export function compileRules(source: string): Compiled {
         };
         for (const m of possible) {
             const state = new Map(pos.state), payoffs = pos.payoffs.slice();
-            update(state, m.sets);
+            // a condition node after the move reveals the unknowns in its conditions and after reveal (before anything
+            // reads the state the move leaves, so its own set lines can use them)
+            const shown = [...new Set(m.reveals.map(r => r.value))], now = new Set([...revealed, ...shown]);
+            for (const c of m.cases) for (const n of names(c.when)) if (rules.unknown.has(n)) now.add(n);
+            update(state, m.sets, now);
             pay(payoffs, m.pays);
             const mark = honest && m.honest ? 'honest ' : '', nextHistory = history.concat([m.name]);
             const comment = (d: string) => d ? '  # ' + d : '';
@@ -982,7 +1046,7 @@ export function compileRules(source: string): Compiled {
                 const leaf = () => {
                     if (++leaves > MAX_LEAVES) throw new RulesError(line, `the game has more than ${MAX_LEAVES} ways to end`);
                     // what payoff: adds, from the state at the end
-                    const end: Position = { turn: '', state, payoffs }, at = after(nextHistory);
+                    const end: Position = { turn: '', state, payoffs, ctx }, at = after(nextHistory);
                     payoffs = payoffs.slice();
                     for (const r of rules.payoff) {
                         if (r.cond) {
@@ -1016,7 +1080,7 @@ export function compileRules(source: string): Compiled {
                     if (typeof v !== 'string' || !players.includes(v))
                         throw new RulesError(t.next!.line, `${show(v)} is not a player${where}`);
                     next = v;
-                    nextPos = { turn: next, state, payoffs };
+                    nextPos = { turn: next, state, payoffs, ctx };
                     nextPossible = possibleAt(nextPos, after(nextHistory));
                     if (nextPossible.length) break;
                 }
@@ -1028,13 +1092,11 @@ export function compileRules(source: string): Compiled {
                 follow(`${indent}${mark}${m.name}`, indent, m, state, payoffs, comment(m.description), m.line, revealed);
                 continue;
             }
-            // a condition node, with a condition for each case; it reveals the unknowns in the conditions and after reveal
-            const shown = [...new Set(m.reveals.map(r => r.value))], now = new Set([...revealed, ...shown]);
-            for (const c of m.cases) for (const n of names(c.when)) if (rules.unknown.has(n)) now.add(n);
+            // a condition node, with a condition for each case
             emit(`${indent}${mark}${m.name} -> ?${shown.length ? ' reveals ' + shown.join(', ') : ''}${comment(m.description)}`, m.line);
             for (const c of m.cases) {
                 const caseState = new Map(state), casePayoffs = payoffs.slice();
-                update(caseState, c.sets);
+                update(caseState, c.sets, now);
                 pay(casePayoffs, c.pays);
                 const condition = c.when ? constraint(c.when, pos, symbols, c.line, where, players) : 'true';
                 follow(`${indent}  if ${c.name ? c.name + ': ' : ''}${condition}`, indent + '  ', c, caseState, casePayoffs,

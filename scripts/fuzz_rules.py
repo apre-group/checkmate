@@ -96,6 +96,57 @@ def text_of(v):
     return v
 
 
+MAX_TERMS = 1000
+
+
+class Amount:
+    """An amount in the state, simplified as the compiler does it, but written independently: a sum of terms, each a
+    coefficient times a product of powers of constants and infinitesimals (a power can be negative: divided)."""
+    def __init__(self, terms):
+        # {((name, power), ...) sorted by name: coefficient other than 0}
+        self.terms = {k: c for k, c in terms.items() if c != 0}
+
+    @staticmethod
+    def of(v):
+        return v if isinstance(v, Amount) else Amount({(): v})
+
+    @staticmethod
+    def symbol(name):
+        return Amount({((name, 1),): Fraction(1)})
+
+    def add(self, o):
+        terms = dict(self.terms)
+        for k, c in o.terms.items():
+            terms[k] = terms.get(k, 0) + c
+        return Amount(terms)
+
+    def neg(self):
+        return Amount({k: -c for k, c in self.terms.items()})
+
+    def mul(self, o):
+        terms = {}
+        for k1, c1 in self.terms.items():
+            for k2, c2 in o.terms.items():
+                powers = dict(k1)
+                for x, n in k2:
+                    powers[x] = powers.get(x, 0) + n
+                k = tuple(sorted((x, n) for x, n in powers.items() if n))
+                terms[k] = terms.get(k, 0) + c1 * c2
+        return Amount(terms)
+
+    def inverse(self):
+        (k, c), = self.terms.items()
+        return Amount({tuple((x, -n) for x, n in k): 1 / c})
+
+    def at(self, point):
+        total = Fraction(0)
+        for k, c in self.terms.items():
+            for x, n in k:
+                c = c * point[x] ** n
+            total += c
+        return total
+
+
 def key(e, env, line):
     return e[1] + "".join("[%s]" % text_of(value(a, env, line)) for a in e[2])
 
@@ -117,7 +168,8 @@ def value(e, env, line):
         i = players.index(value(e[2], env, line))
         return players[(i + (1 if e[1] == "next" else -1)) % len(players)]
     if kind == "neg":
-        return -value(e[1], env, line)
+        v = value(e[1], env, line)
+        return v.neg() if isinstance(v, Amount) else -v
     if kind == "not":
         return not value(e[1], env, line)
     op = e[1]
@@ -126,6 +178,16 @@ def value(e, env, line):
     if op == "or":
         return value(e[2], env, line) or value(e[3], env, line)
     l, r = value(e[2], env, line), value(e[3], env, line)
+    if isinstance(l, Amount) or isinstance(r, Amount):
+        # (the generator only adds, subtracts, multiplies and divides them, and divides only by constants)
+        a, b = Amount.of(l), Amount.of(r)
+        v = a.add(b) if op == "+" else a.add(b.neg()) if op == "-" else a.mul(b) if op == "*" else a.mul(b.inverse())
+        if any(abs(c.numerator) > MAX_NUMBER or c.denominator > MAX_NUMBER for c in v.terms.values()):
+            raise Expected("a number in an amount in the state gets larger than 2^64", line)
+        if len(v.terms) > MAX_TERMS:
+            raise Expected("an amount in the state gets more than", line)
+        # (an amount without constants is a number)
+        return v if any(v.terms) else v.terms.get((), Fraction(0))
     if op in ("+", "-", "*"):
         v = {"+": lambda: l + r, "-": lambda: l - r, "*": lambda: l * r}[op]()
         if abs(v.numerator) > MAX_NUMBER or v.denominator > MAX_NUMBER:
@@ -141,9 +203,11 @@ def amount(e, env, point):
     if kind == "num":
         return e[1]
     if kind == "id":
-        return point[e[1]] if e[1] in point else env[e[1]]
+        v = point[e[1]] if e[1] in point else env[e[1]]
+        return v.at(point) if isinstance(v, Amount) else v
     if kind == "idx":
-        return env[key(e, env, 0)]
+        v = env[key(e, env, 0)]
+        return v.at(point) if isinstance(v, Amount) else v
     if kind == "call":
         return value(e, env, 0)
     if kind == "neg":
@@ -204,6 +268,10 @@ def gen_rules(rng):
     # a player in the state, so that indices can depend on the state
     if rng.random() < 0.4:
         state["pl"] = ("id", rng.choice(players))
+    # an amount in the state (over constants and infinitesimals), and amounts by player
+    amounts = rng.random() < 0.5
+    if amounts:
+        state["a0"] = ("bin", "+", ("id", rng.choice(constants + infinitesimals)), ("num", Fraction(rng.randint(0, 3))))
     # indexed state, as (declaration, its entries): numbers by player, yes/no by two players, numbers by number
     indexed = {}
     if rng.random() < 0.4:
@@ -212,6 +280,10 @@ def gen_rules(rng):
     if rng.random() < 0.3:
         indexed["seen"] = ("seen[p][q] = p = q for p, q in players",
                            {"seen[%s][%s]" % (p, q): p == q for p in players for q in players})
+    if rng.random() < 0.3:
+        c = rng.choice(constants)
+        indexed["amt"] = ("amt[p] = 2 * %s for p in players" % c, {"amt[%s]" % p: ("amount", ("bin", "*", ("num", Fraction(2)), ("id", c)))
+                                                                for p in players})
     lo, hi = rng.randint(-1, 0), rng.randint(1, 2)
     if rng.random() < 0.3:
         indexed["slot"] = ("slot[i] = i + 1 for i in %d..%d" % (lo, hi),
@@ -275,7 +347,38 @@ def gen_rules(rng):
             return ("not", bool_expr(d - 1, in_move))
         return ("bin", kind, bool_expr(d - 1, in_move), bool_expr(d - 1, in_move))
 
-    pool = bools + ints + (["ph"] if phases else []) + (["pl"] if "pl" in state else []) + list(indexed)
+    pool = bools + ints + (["ph"] if phases else []) + (["pl"] if "pl" in state else []) + (["a0"] if amounts else []) + list(indexed)
+
+    # an amount: constants, infinitesimals, numbers, amounts in the state, and (seldom) unknowns, which the state can
+    # hold only once they are revealed
+    def amount_leaf():
+        r = rng.random()
+        if r < 0.25 and amounts:
+            return ("id", "a0")
+        if r < 0.4 and "amt" in indexed:
+            return ("idx", "amt", [player_expr(True)])
+        if r < 0.5 and ints:
+            return ("id", rng.choice(ints))
+        if r < 0.6 and unknowns:
+            return ("id", rng.choice(unknowns))
+        if r < 0.7:
+            return ("num", Fraction(rng.randint(0, 5)))
+        return ("id", rng.choice(constants + infinitesimals))
+
+    def amount_expr(d):
+        if d <= 0 or rng.random() < 0.4:
+            return amount_leaf()
+        r = rng.random()
+        if r < 0.15:
+            return ("neg", amount_expr(d - 1))
+        if r < 0.35:
+            # (CheckMate does not multiply infinitesimals with each other: only by constants and numbers)
+            factor = ("id", rng.choice(constants)) if rng.random() < 0.6 else ("num", Fraction(rng.randint(-3, 3)))
+            return ("bin", "*", factor, amount_expr(d - 1)) if rng.random() < 0.5 else ("bin", "*", amount_expr(d - 1), factor)
+        if r < 0.45 and unknowns:
+            # (divided by constants only in games with condition nodes or unknowns)
+            return ("bin", "/", amount_expr(d - 1), ("id", rng.choice(constants)))
+        return ("bin", rng.choice(["+", "-"]), amount_expr(d - 1), amount_expr(d - 1))
 
     def assignment(v):
         # (often indexed by the player in the state, which the same set line may change: the index is from the state
@@ -289,6 +392,10 @@ def gen_rules(rng):
             return ("pl", player_expr(True))
         if v == "slot":
             return (("idx", "slot", [("num", Fraction(rng.randint(lo, hi)))]), num_expr(1))
+        if v == "amt":
+            return (("idx", "amt", [index()]), amount_expr(2))
+        if v == "a0":
+            return ("a0", amount_expr(2))
         return (v, ("id", rng.choice(phases)) if v == "ph" else bool_expr(1, True) if v in bools else num_expr(1))
 
     # set if ... then ... [else ...], where else can be followed by an if again
@@ -379,6 +486,8 @@ def gen_rules(rng):
                 return ("id", rng.choice(constants + infinitesimals + unknowns))
             if r < 0.65 and ints:
                 return ("id", rng.choice(ints))
+            if r < 0.72 and (amounts or "amt" in indexed):
+                return ("id", "a0") if amounts and (rng.random() < 0.5 or "amt" not in indexed) else ("idx", "amt", [player_expr(in_move)])
             if r < 0.75:
                 return num_leaf(in_move)
             return ("num", Fraction(rng.choice([0, 1, 2, 3, 10])) / rng.choice([1, 1, 2, 4, 5]))
@@ -654,6 +763,7 @@ def play_out(r, point, cpoints):
         env.update({"yes": True, "no": False, "true": True, "false": False, "me": turn})
         env.update({p: p for p in players})
         env.update({p: p for p in ["p0", "p1", "p2"]})
+        env.update({n: Amount.symbol(n) for n in r["constants"] + r["infinitesimals"] + r["unknowns"]})
         if len(players) == 2:
             env["other"] = [p for p in players if p != turn][0]
         return env
@@ -679,19 +789,26 @@ def play_out(r, point, cpoints):
         if honest and not any(m.honest for m in possible):
             raise Expected("but none of their possible moves", line)
 
-        # set and pay lines of a move or a case, all from the state before the move
-        def update(new_state, line, number, scope=None):
+        # set and pay lines of a move or a case, all from the state before the move; an amount in the state can only
+        # use the unknowns revealed by then
+        def update(new_state, line, number, revealed, scope=None):
             at = scope or env
             if line[0] == "for":
                 for _, v in line[3]:
-                    update(new_state, line[4], number, dict(at, **{line[1]: v}))
+                    update(new_state, line[4], number, revealed, dict(at, **{line[1]: v}))
             elif line[0] == "assign":
                 for v, e in line[1]:
-                    new_state[v if isinstance(v, str) else key(v, at, number)] = value(e, at, number)
+                    k, x = v if isinstance(v, str) else key(v, at, number), value(e, at, number)
+                    if isinstance(x, Amount):
+                        values = [x.at(pt) for pt in points]
+                        for i, u in enumerate(r["unknowns"]):
+                            if u not in revealed and values[i + 1] != values[0]:
+                                raise Expected("which is not revealed yet", number)
+                    new_state[k] = x
             elif value(line[1], at, number):
-                update(new_state, ("assign", line[2]), number, at)
+                update(new_state, ("assign", line[2]), number, revealed, at)
             elif line[3]:
-                update(new_state, line[3], number, at)
+                update(new_state, line[3], number, revealed, at)
 
         def pay(new_payoffs, pays):
             pay_at(new_payoffs, pays, env)
@@ -712,8 +829,12 @@ def play_out(r, point, cpoints):
             # (the parameters of the move are in scope in all its lines)
             env = dict(outer, **m.bind)
             new_state, new_payoffs = dict(state), list(payoffs)
+            # (the unknowns that the condition node after the move reveals, which its set lines can use too)
+            now = set(revealed) | set(m.reveals)
+            for c in m.cases:
+                now |= {n for n in names_in(c.when) if n in r["unknowns"]}
             for line, number in zip(m.sets, m.set_lines):
-                update(new_state, line, number)
+                update(new_state, line, number, now)
             pay(new_payoffs, m.pays)
             on_honest = honest and m.honest
 
@@ -757,14 +878,11 @@ def play_out(r, point, cpoints):
                 child["child"], below = follow(m, new_state, new_payoffs, m.line, revealed)
                 found = [[m.name] + h for h in below]
             else:
-                now = set(revealed) | set(m.reveals)
-                for c in cases:
-                    now |= {n for n in names_in(c.when) if n in r["unknowns"]}
                 conditions, below = [], []
                 for c in cases:
                     case_state, case_payoffs = dict(new_state), list(new_payoffs)
                     for line, number in zip(c.sets, c.set_lines):
-                        update(case_state, line, number)
+                        update(case_state, line, number, now)
                     pay(case_payoffs, c.pays)
                     truth = tuple(c.when is None or condition_value(c.when, env, q) for q in cpoints)
                     node, hs = follow(c, case_state, case_payoffs, c.line, now)
@@ -794,7 +912,7 @@ def play_out(r, point, cpoints):
 
     state = {k: value(e, env_of({}, None), 0) for k, e in r["state"].items()}
     for _, entries in r["indexed"].values():
-        state.update(entries)
+        state.update({k: value(v[1], env_of({}, None), 0) if isinstance(v, tuple) else v for k, v in entries.items()})
     tree, histories = play(r["start"], state, [[Fraction(0)] * len(points) for _ in players], [], r["start_line"], True,
                            set())
     return tree, histories
