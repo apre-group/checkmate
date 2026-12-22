@@ -11,7 +11,7 @@ WORKDIR /home
 ARG tag=OOPSLA25
 
 # Check out CheckMate
-RUN git clone https://github.com/apre-group/checkmate --branch $tag --single-branch
+RUN git clone https://github.com/argotorg/checkmate --branch $tag --single-branch
 
 # Build Z3
 RUN DEBIAN_FRONTEND=noninteractive apt install -y libz3-dev

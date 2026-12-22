@@ -1,0 +1,114 @@
+# Builds the CheckMate web demo (html/, see "In the browser" in README.md) from the main branch of this
+# repository and publishes it with GitHub Pages: on every push to main, weekly, and by hand (Actions tab,
+# "Run workflow"). Z3 and cvc5 are built for WebAssembly once per version and cached.
+name: Web demo
+
+on:
+  schedule:
+    - cron: "0 4 * * 1"   # Mondays, 04:00 UTC
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# one deployment at a time; a newer run waits instead of cancelling one in progress
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  # pinned so that the cached WebAssembly builds stay valid; cvc5 needs Emscripten 6.0.8 or later
+  EMSDK_VERSION: "6.0.13"
+  Z3_TAG: z3-4.15.4
+  CVC5_TAG: cvc5-1.4.2
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # the first run builds Z3 and cvc5 for WebAssembly, which takes long; later runs use the cache
+    timeout-minutes: 300
+    steps:
+      - name: Check out CheckMate
+        uses: actions/checkout@v7
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y m4
+          python3 -m pip install --user tomli pyparsing
+
+      - name: Install Emscripten
+        run: |
+          git clone --depth 1 --branch "$EMSDK_VERSION" https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install "$EMSDK_VERSION"
+          "$RUNNER_TEMP/emsdk/emsdk" activate "$EMSDK_VERSION"
+
+      - name: Get the Z3 and cvc5 sources
+        run: |
+          git clone --depth 1 --branch "$Z3_TAG" https://github.com/Z3Prover/z3.git "$RUNNER_TEMP/z3"
+          git clone --depth 1 --branch "$CVC5_TAG" https://github.com/cvc5/cvc5.git "$RUNNER_TEMP/cvc5"
+
+      # scripts/build_emscripten.sh skips building Z3 if build-wasm/libz3.a exists, and cvc5 if build-wasm/bin/cvc5.wasm does.
+      # Each cache is saved right after its build, so that a failure later in the run does not lose it.
+      - name: Restore the WebAssembly build of Z3
+        id: z3-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ${{ runner.temp }}/z3/build-wasm/libz3.a
+            ${{ runner.temp }}/z3/build-wasm/src/api
+          key: z3-wasm-${{ env.Z3_TAG }}-emsdk-${{ env.EMSDK_VERSION }}
+
+      - name: Build Z3 (unless cached) and CheckMate
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          scripts/build_emscripten.sh "$RUNNER_TEMP/z3"
+
+      - name: Save the WebAssembly build of Z3
+        if: steps.z3-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ${{ runner.temp }}/z3/build-wasm/libz3.a
+            ${{ runner.temp }}/z3/build-wasm/src/api
+          key: z3-wasm-${{ env.Z3_TAG }}-emsdk-${{ env.EMSDK_VERSION }}
+
+      - name: Restore the WebAssembly build of cvc5
+        id: cvc5-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/cvc5/build-wasm/bin
+          key: cvc5-wasm-${{ env.CVC5_TAG }}-emsdk-${{ env.EMSDK_VERSION }}
+
+      - name: Build cvc5 (unless cached) and add it to the web demo
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          scripts/build_emscripten.sh "$RUNNER_TEMP/z3" "$RUNNER_TEMP/cvc5"
+          echo "Built from $GITHUB_REPOSITORY@$(git rev-parse --short HEAD)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Save the WebAssembly build of cvc5
+        if: steps.cvc5-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/cvc5/build-wasm/bin
+          key: cvc5-wasm-${{ env.CVC5_TAG }}-emsdk-${{ env.EMSDK_VERSION }}
+
+      - uses: actions/configure-pages@v6
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: html
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
