@@ -33,7 +33,7 @@ jobs:
     timeout-minutes: 300
     steps:
       - name: Check out CheckMate
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Install build tools
         run: |
@@ -56,7 +56,7 @@ jobs:
       # Each cache is saved right after its build, so that a failure later in the run does not lose it.
       - name: Restore the WebAssembly build of Z3
         id: z3-cache
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: |
             ${{ runner.temp }}/z3/build-wasm/libz3.a
@@ -70,7 +70,7 @@ jobs:
 
       - name: Save the WebAssembly build of Z3
         if: steps.z3-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: |
             ${{ runner.temp }}/z3/build-wasm/libz3.a
@@ -79,7 +79,7 @@ jobs:
 
       - name: Restore the WebAssembly build of cvc5
         id: cvc5-cache
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ${{ runner.temp }}/cvc5/build-wasm/bin
           key: cvc5-wasm-${{ env.CVC5_TAG }}-emsdk-${{ env.EMSDK_VERSION }}
@@ -92,14 +92,14 @@ jobs:
 
       - name: Save the WebAssembly build of cvc5
         if: steps.cvc5-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ${{ runner.temp }}/cvc5/build-wasm/bin
           key: cvc5-wasm-${{ env.CVC5_TAG }}-emsdk-${{ env.EMSDK_VERSION }}
 
-      - uses: actions/configure-pages@v6
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d  # v6.0.0
 
-      - uses: actions/upload-pages-artifact@v5
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf  # v5.0.1
         with:
           path: html
 
@@ -111,4 +111,4 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1
